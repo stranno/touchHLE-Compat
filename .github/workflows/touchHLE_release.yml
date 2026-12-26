@@ -134,6 +134,15 @@ jobs:
         run: |
           rustc --edition=2021 --test src/objc/dispatch_cache.rs -o "$RUNNER_TEMP/touchhle-dispatch-cache-test"
           "$RUNNER_TEMP/touchhle-dispatch-cache-test"
+      - name: Test AOT profile and native ABI fixture on host
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 --test src/cpu/aot_profile.rs -o "$RUNNER_TEMP/aot-profile-test"
+          "$RUNNER_TEMP/aot-profile-test"
+          cc -std=c11 -Wall -Wextra -Werror -c src/cpu/aot_fixture.c -o "$RUNNER_TEMP/aot-fixture.o"
+          rustc --edition=2021 --test src/cpu/aot_bridge.rs -C "link-arg=$RUNNER_TEMP/aot-fixture.o" -o "$RUNNER_TEMP/aot-bridge-test"
+          "$RUNNER_TEMP/aot-bridge-test"
       - uses: Swatinem/rust-cache@v2
         with:
           key: compat-android-arm64-release

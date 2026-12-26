@@ -12,6 +12,12 @@ fn rerun_if_changed(path: &Path) {
 }
 
 pub fn main() {
+    // Tiny, original ABI fixture. No translated guest program is linked.
+    rerun_if_changed(Path::new("src/cpu/aot_abi.h"));
+    rerun_if_changed(Path::new("src/cpu/aot_ops.h"));
+    rerun_if_changed(Path::new("src/cpu/aot_fixture.c"));
+    cc::Build::new().file("src/cpu/aot_fixture.c").compile("touchhle_aot_fixture");
+
     // Decoder-only libgsm, statically linked on every host including Android.
     // WAV49 enables the Microsoft GSM-in-WAV two-frame packing.
     let gsm_root = Path::new("vendor/libgsm");

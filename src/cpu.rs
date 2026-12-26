@@ -10,6 +10,9 @@
 //! iPhone OS apps used either ARMv6 or ARMv7-A, which are both 32-bit ISAs.
 //! For the moment, only ARMv6 has been tested.
 
+mod aot_bridge;
+mod aot_profile;
+
 use crate::abi::GuestFunction;
 use crate::mem::{ConstPtr, GuestUSize, Mem, MutPtr, Ptr, SafeRead, SafeWrite};
 
@@ -94,6 +97,7 @@ extern "C" fn touchHLE_cpu_write_u64(mem: *mut touchHLE_Mem, addr: VAddr, value:
 
 pub struct Cpu {
     dynarmic_wrapper: *mut touchHLE_DynarmicWrapper,
+    aot_profile: Option<Box<aot_profile::EntryProfile>>,
     /// Copy of the direct memory access pointer used to check it has not
     /// changed. If this is null, direct memory access is not in use.
     direct_memory_access_ptr: *const std::ffi::c_void,
@@ -167,8 +171,18 @@ impl Cpu {
             unsafe { touchHLE_DynarmicWrapper_new(direct_memory_access_ptr, null_page_count) };
         Cpu {
             dynarmic_wrapper,
+            aot_profile: None,
             direct_memory_access_ptr,
         }
+    }
+
+    pub fn enable_aot_profile(&mut self) {
+        match aot_bridge::self_test() {
+            Ok(()) => log!("AOT_BRIDGE synthetic ABI v1 self-test PASS; guest dispatch disabled"),
+            Err(e) => log!("AOT_BRIDGE synthetic ABI v1 self-test FAIL: {e}; guest dispatch disabled"),
+        }
+        log!("AOT_PROFILE_BEGIN v=1 sampling=1/16 cumulative=true");
+        self.aot_profile = Some(Box::new(aot_profile::EntryProfile::new()));
     }
 
     pub fn regs(&self) -> &[u32; 16] {
@@ -281,6 +295,18 @@ impl Cpu {
         // See ::new() for why this is done.
         if !self.direct_memory_access_ptr.is_null() {
             assert!(self.direct_memory_access_ptr == unsafe { mem.direct_memory_access_ptr() });
+        }
+
+        // A debugger single step is not a normal Dynarmic run entry.
+        if ticks.is_some() && self.aot_profile.as_mut().is_some_and(|p| p.sample_due()) {
+            let pc = self.regs()[Self::PC];
+            let thumb = self.cpsr() & Self::CPSR_THUMB != 0;
+            if let Some(profile) = &mut self.aot_profile {
+                profile.record(pc, thumb);
+                if let Some(line) = profile.report_if_due() {
+                    log!("{}", line);
+                }
+            }
         }
 
         let res = unsafe {

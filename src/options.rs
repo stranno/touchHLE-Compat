@@ -54,6 +54,7 @@ pub struct Options {
     pub preferred_languages: Option<Vec<String>>,
     pub headless: bool,
     pub print_fps: bool,
+    pub aot_profile: bool,
     pub compat_trace: bool,
     pub compat_trace_detailed: bool,
     pub legacy_ui_layout: bool,
@@ -94,6 +95,7 @@ impl Default for Options {
             preferred_languages: None,
             headless: false,
             print_fps: false,
+            aot_profile: false,
             compat_trace: false,
             compat_trace_detailed: true,
             legacy_ui_layout: false,
@@ -241,6 +243,10 @@ impl Options {
             self.headless = true;
             // Can't show the dialog box when headless!
             self.popup_errors = false;
+        } else if arg == "--aot-profile" {
+            self.aot_profile = true;
+        } else if arg == "--no-aot-profile" {
+            self.aot_profile = false;
         } else if arg == "--compat-trace" {
             self.compat_trace = true;
             self.compat_trace_detailed = true;
