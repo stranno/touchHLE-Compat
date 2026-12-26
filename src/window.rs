@@ -12,8 +12,9 @@
 //! window system interaction in general, because it is assumed only one window
 //! will be needed for the runtime of the app.
 
+use crate::gles::egl_fence::{Fence, SyncFunctions};
 use crate::gles::present::present_frame;
-use crate::gles::{create_gles1_ctx_no_parent_stack, GLESContext, GLES};
+use crate::gles::{create_gles1_ctx_no_parent_stack, GLESContext, GLESImplementation, GLES};
 use crate::image::Image;
 use crate::matrix::Matrix;
 use crate::options::Options;
@@ -211,6 +212,9 @@ fn surface_from_image(image: &Image) -> Surface<'_> {
 }
 
 pub struct Window {
+    // Drop fences before the underlying SDL/EGL display.
+    pending_gpu_copy: Option<Fence>,
+    shared_gpu_sync: Option<SyncFunctions>,
     _sdl_ctx: sdl2::Sdl,
     video_ctx: sdl2::VideoSubsystem,
     window: sdl2::video::Window,
@@ -379,6 +383,8 @@ impl Window {
             fullscreen,
             scale_hack,
             internal_gl_ins: None,
+            pending_gpu_copy: None,
+            shared_gpu_sync: None,
             splash_image: launch_image,
             device_family,
             device_orientation,
@@ -1190,6 +1196,114 @@ impl Window {
         self.video_ctx
             .gl_attr()
             .set_share_with_current_context(value)
+    }
+
+    /// Try to create ONE native guest context sharing the internal compositor
+    /// context. The caller must not repeat this for independent EAGL groups.
+    /// Check actual renderbuffer sharing, since merely setting SDL's attribute
+    /// does not prove that the underlying driver honored it.
+    pub(crate) fn try_create_shared_guest_context(&mut self) -> Option<Box<dyn GLESContext>> {
+        if !cfg!(target_os = "android")
+            || !self.internal_gl_ins.as_ref().is_some_and(|ctx| ctx.is_native_gles1())
+        {
+            return None;
+        }
+        assert!(self.on_main_stack());
+
+        use crate::gles::gles11_raw as gl;
+        let probe = {
+            let mut gles = self.make_internal_gl_ctx_current();
+            unsafe {
+                let mut old = 0;
+                let mut probe = 0;
+                gles.GetIntegerv(gl::RENDERBUFFER_BINDING_OES, &mut old);
+                gles.GenRenderbuffersOES(1, &mut probe);
+                if probe == 0 {
+                    for _ in 0..8 {
+                        if gles.GetError() == 0 {
+                            break;
+                        }
+                    }
+                    return None;
+                }
+                gles.BindRenderbufferOES(gl::RENDERBUFFER_OES, probe);
+                gles.RenderbufferStorageOES(gl::RENDERBUFFER_OES, gl::RGBA8_OES, 1, 1);
+                gles.BindRenderbufferOES(gl::RENDERBUFFER_OES, old as _);
+                gles.Finish();
+                if gles.GetError() != 0 {
+                    gles.DeleteRenderbuffersOES(1, &probe);
+                    for _ in 0..8 {
+                        if gles.GetError() == 0 {
+                            break;
+                        }
+                    }
+                    return None;
+                }
+                probe
+            }
+        };
+        // SDL uses the context that is current while creating the new one.
+        self.set_share_with_current_context(true);
+        let candidate = GLESImplementation::GLES1Native.construct(self);
+        self.set_share_with_current_context(false);
+        let mut candidate = candidate.ok();
+
+        // The freshly created guest has not generated any renderbuffer names;
+        // it must see the specific object that the internal context created.
+        let shared = if let Some(ctx) = candidate.as_mut() {
+            let mut gles = ctx.make_current(self);
+            unsafe { gles.IsRenderbufferOES(probe) == gl::TRUE }
+        } else {
+            false
+        };
+
+        {
+            let mut gles = self.make_internal_gl_ctx_current();
+            unsafe { gles.DeleteRenderbuffersOES(1, &probe) };
+        }
+
+        if shared {
+            self.shared_gpu_sync = SyncFunctions::discover();
+            log!(
+                "Shared EAGL renderbuffer probe succeeded (EGL fences: {})",
+                self.shared_gpu_sync.is_some()
+            );
+            crate::diagnostics::count("gpu_sharing_verified");
+            candidate
+        } else {
+            log!("Shared EAGL renderbuffer probe failed; using ordinary contexts");
+            crate::diagnostics::count("gpu_sharing_unavailable");
+            None
+        }
+    }
+
+    pub(crate) fn shared_gpu_sync(&self) -> Option<SyncFunctions> {
+        self.shared_gpu_sync
+    }
+
+    /// The compositor's GPU copy has been enqueued and flushed. The next guest
+    /// GL command must not modify the source renderbuffer until it completes.
+    pub(crate) fn set_pending_gpu_copy(&mut self, fence: Option<Fence>) {
+        debug_assert!(self.pending_gpu_copy.is_none());
+        self.pending_gpu_copy = fence;
+    }
+
+    /// Only the first guest GL operation after a GPU copy enters this path.
+    /// No context switch is needed for a normal EGL client wait. If the driver
+    /// cannot wait on a fence, explicitly finish the copy context instead.
+    pub(crate) fn wait_for_pending_gpu_copy(&mut self) {
+        let Some(fence) = self.pending_gpu_copy.take() else {
+            return;
+        };
+        let start = crate::diagnostics::time_start();
+        if !fence.wait_client() {
+            crate::diagnostics::count("gpu_copy_fence_fallback");
+            log!("EGL copy fence wait failed; using glFinish synchronization");
+            self.shared_gpu_sync = None;
+            let mut gles = self.make_internal_gl_ctx_current();
+            unsafe { gles.Finish() };
+        }
+        crate::diagnostics::time_end("gpu_copy_consumer_wait", start);
     }
 
     pub unsafe fn make_gl_context_current(&self, gl_ctx: &GLContext) {

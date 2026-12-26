@@ -63,6 +63,7 @@
 //!   - [EXT_texture_filter_anisotropic](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_filter_anisotropic.txt)
 //!   - [EXT_texture_lod_bias](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_lod_bias.txt)
 
+pub(crate) mod egl_fence;
 pub mod gles1_native;
 pub mod gles1_on_gl2;
 mod gles_generic;

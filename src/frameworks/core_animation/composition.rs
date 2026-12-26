@@ -11,10 +11,11 @@
 #![allow(clippy::zero_ptr)] // alas, as you know, opengl
 
 use super::ca_eagl_layer::find_fullscreen_eagl_layer;
-use super::ca_layer::CALayerHostObject;
+use super::ca_layer::{CALayerHostObject, SharedFrame};
 use crate::frameworks::core_animation::animation;
 use crate::frameworks::core_graphics::cg_color::CGColorHostObject;
 use crate::frameworks::core_graphics::{cg_bitmap_context, cg_image, CGFloat, CGRect};
+use crate::gles::egl_fence::Fence;
 use crate::gles::gles11_raw as gles11; // constants only
 use crate::gles::gles11_raw::types::*;
 use crate::gles::present::{present_frame, FpsCounter};
@@ -29,6 +30,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct State {
     texture_framebuffer: Option<(GLuint, GLuint)>,
+    shared_read_framebuffer: Option<GLuint>,
+    retired_gpu_textures: Vec<GLuint>,
     recomposite_next: Option<Instant>,
     composing: bool,
     fps_counter: Option<FpsCounter>,
@@ -178,6 +181,11 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     let setup_start = crate::diagnostics::time_start();
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
+    let retired = &mut env.framework_state.core_animation.composition.retired_gpu_textures;
+    if !retired.is_empty() {
+        unsafe { gles.DeleteTextures(retired.len() as _, retired.as_ptr()) };
+        retired.clear();
+    }
 
     // Set up GL objects needed for render-to-texture. We could draw directly
     // to the screen instead, but this way we can reuse the code for scaling and
@@ -473,8 +481,10 @@ unsafe fn composite_layer_recursive(
     let cumulative_transform =
         <Matrix<4> as From<_>>::from(host_obj.superlayer_to_layer_transform())
             .multiply(&cumulative_transform);
-    let need_texture =
-        has_presented_pixels || host_obj.contents != nil || host_obj.cg_context.is_some();
+    let need_texture = has_presented_pixels
+        || host_obj.presented_gpu_frame.is_some()
+        || host_obj.contents != nil
+        || host_obj.cg_context.is_some();
 
     // Container-only layers still contribute their transform and opacity, but
     // have no geometry to draw. Avoid GL context/state work for those layers.
@@ -606,79 +616,87 @@ unsafe fn draw_layer(
         false
     };
 
-    let need_update = need_texture && !host_obj.gles_texture_is_up_to_date;
-    let mut texture_dimensions = host_obj.gles_texture_dimensions;
+    let gpu_frame = host_obj.presented_gpu_frame.filter(|_| {
+        host_obj.contents == nil && host_obj.cg_context.is_none()
+    });
+    if let Some(frame) = gpu_frame {
+        gles.BindTexture(gles11::TEXTURE_2D, frame.texture);
+        crate::diagnostics::count("compositor_gpu_texture_draw");
+    } else {
+        let need_update = need_texture && !host_obj.gles_texture_is_up_to_date;
+        let mut texture_dimensions = host_obj.gles_texture_dimensions;
 
-    if need_texture {
-        if let Some(texture) = host_obj.gles_texture {
-            gles.BindTexture(gles11::TEXTURE_2D, texture);
-        } else {
-            assert!(!host_obj.gles_texture_is_up_to_date);
-            let mut texture = 0;
-            gles.GenTextures(1, &mut texture);
-            gles.BindTexture(gles11::TEXTURE_2D, texture);
-            // Update original layer texture
-            env.objc.borrow_mut::<CALayerHostObject>(layer).gles_texture = Some(texture);
-            texture_dimensions = None;
-        }
-    }
-
-    // Update original layer texture with CAEAGLLayer pixels (slow path), if any
-    if need_update {
-        let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
-        if let Some((ref mut pixels, width, height)) = original_host_obj.presented_pixels {
-            // Opaque layers may still be faded by a parent/animation. Preserve
-            // the existing alpha semantics even when reusing texture storage.
-            if original_host_obj.opaque {
-                let alpha_start = crate::diagnostics::time_start();
-                for rgba in pixels.chunks_exact_mut(4) {
-                    rgba[3] = 255;
-                }
-                crate::diagnostics::time_end("compositor_eagl_alpha", alpha_start);
+        if need_texture {
+            if let Some(texture) = host_obj.gles_texture {
+                gles.BindTexture(gles11::TEXTURE_2D, texture);
+            } else {
+                assert!(!host_obj.gles_texture_is_up_to_date);
+                let mut texture = 0;
+                gles.GenTextures(1, &mut texture);
+                gles.BindTexture(gles11::TEXTURE_2D, texture);
+                // Update original layer texture
+                env.objc.borrow_mut::<CALayerHostObject>(layer).gles_texture = Some(texture);
+                texture_dimensions = None;
             }
-
-            upload_layer_rgba8_pixels(
-                gles.as_mut(),
-                pixels,
-                (width, height),
-                &mut texture_dimensions,
-            );
         }
-    }
 
-    // Update texture with CGImageRef or CGContextRef pixels, if any
-    if need_update {
-        if host_obj.contents != nil {
-            let image = cg_image::borrow_image(&env.objc, host_obj.contents);
+        // Update original layer texture with CAEAGLLayer pixels (slow path), if any
+        if need_update {
+            let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
+            if let Some((ref mut pixels, width, height)) = original_host_obj.presented_pixels {
+                // Opaque layers may still be faded by a parent/animation. Preserve
+                // the existing alpha semantics even when reusing texture storage.
+                if original_host_obj.opaque {
+                    let alpha_start = crate::diagnostics::time_start();
+                    for rgba in pixels.chunks_exact_mut(4) {
+                        rgba[3] = 255;
+                    }
+                    crate::diagnostics::time_end("compositor_eagl_alpha", alpha_start);
+                }
 
-            // No special handling for opacity is needed here: the alpha channel
-            // on an image is meaningful and won't be ignored.
-            upload_layer_rgba8_pixels(
-                gles.as_mut(),
-                image.pixels(),
-                image.dimensions(),
-                &mut texture_dimensions,
-            );
-        } else if let Some(cg_context) = host_obj.cg_context {
-            // Make sure this is in sync with the code in ca_layer.rs that
-            // sets up the context!
-            let (width, height, data) = cg_bitmap_context::get_data(&env.objc, cg_context);
-            let size = width * height * 4;
-            let pixels = env.mem.bytes_at(data.cast(), size);
-            upload_layer_rgba8_pixels(
-                gles.as_mut(),
-                pixels,
-                (width, height),
-                &mut texture_dimensions,
-            );
+                upload_layer_rgba8_pixels(
+                    gles.as_mut(),
+                    pixels,
+                    (width, height),
+                    &mut texture_dimensions,
+                );
+            }
         }
-    }
 
-    if need_update {
-        // Update original layer field
-        let original = env.objc.borrow_mut::<CALayerHostObject>(layer);
-        original.gles_texture_is_up_to_date = true;
-        original.gles_texture_dimensions = texture_dimensions;
+        // Update texture with CGImageRef or CGContextRef pixels, if any
+        if need_update {
+            if host_obj.contents != nil {
+                let image = cg_image::borrow_image(&env.objc, host_obj.contents);
+
+                // No special handling for opacity is needed here: the alpha channel
+                // on an image is meaningful and won't be ignored.
+                upload_layer_rgba8_pixels(
+                    gles.as_mut(),
+                    image.pixels(),
+                    image.dimensions(),
+                    &mut texture_dimensions,
+                );
+            } else if let Some(cg_context) = host_obj.cg_context {
+                // Make sure this is in sync with the code in ca_layer.rs that
+                // sets up the context!
+                let (width, height, data) = cg_bitmap_context::get_data(&env.objc, cg_context);
+                let size = width * height * 4;
+                let pixels = env.mem.bytes_at(data.cast(), size);
+                upload_layer_rgba8_pixels(
+                    gles.as_mut(),
+                    pixels,
+                    (width, height),
+                    &mut texture_dimensions,
+                );
+            }
+        }
+
+        if need_update {
+            // Update original layer field
+            let original = env.objc.borrow_mut::<CALayerHostObject>(layer);
+            original.gles_texture_is_up_to_date = true;
+            original.gles_texture_dimensions = texture_dimensions;
+        }
     }
 
     // Draw texture, if any
@@ -837,4 +855,189 @@ unsafe fn upload_layer_rgba8_pixels(
         crate::diagnostics::count("compositor_texture_allocate");
     }
     crate::diagnostics::time_end("compositor_texture_upload", start);
+}
+
+/// Retire a texture from the internal context on the next composition instead
+/// of changing GL context in CALayer dealloc or in a guest callback.
+pub(super) fn retire_gpu_texture(env: &mut Environment, texture: GLuint) {
+    env.framework_state.core_animation.composition.retired_gpu_textures.push(texture);
+}
+
+/// Snapshot a guest renderbuffer into a compositor-owned texture without
+/// reading its pixels into RAM. The guest context must have published its
+/// producer fence (or completed its GL work) before calling this function.
+///
+/// No GL bindings/error state in the guest context are modified. A failure
+/// leaves the caller free to use ordinary readback for the very same frame.
+pub(crate) fn present_shared_renderbuffer(
+    env: &mut Environment,
+    layer: id,
+    renderbuffer: GLuint,
+    dimensions: (u32, u32),
+    producer_fence: Option<Fence>,
+) -> bool {
+    let (previous, opaque) = {
+        let obj = env.objc.borrow::<CALayerHostObject>(layer);
+        (obj.presented_gpu_frame, obj.opaque)
+    };
+    let window = env.window.as_mut().unwrap();
+    let sync = window.shared_gpu_sync();
+    let state = &mut env.framework_state.core_animation.composition;
+    let (frame, copy_fence) = {
+        let mut gles = window.make_internal_gl_ctx_current();
+        if let Some(fence) = producer_fence {
+            let start = crate::diagnostics::time_start();
+            let ready = fence.wait_server_or_client();
+            crate::diagnostics::time_end("gpu_copy_producer_wait", start);
+            if !ready {
+                // No GPU read has been issued. Guest readback can safely
+                // synchronize with its own previously submitted rendering.
+                return false;
+            }
+        }
+        let start = crate::diagnostics::time_start();
+        let frame = unsafe {
+            copy_shared_renderbuffer(
+                gles.as_mut(),
+                &mut state.shared_read_framebuffer,
+                previous,
+                renderbuffer,
+                dimensions,
+                opaque,
+            )
+        };
+        crate::diagnostics::time_end("gpu_copy_commands", start);
+
+        // A shared renderbuffer may be modified by the next guest GL call.
+        // Fence the copy itself, not the subsequent UIKit composition. The
+        // next guest GL call waits even if it is invoked by a display callback.
+        let fence = sync.and_then(|sync| sync.insert(gles.as_mut()));
+        if fence.is_none() {
+            let start = crate::diagnostics::time_start();
+            unsafe { gles.Finish() };
+            crate::diagnostics::time_end("gpu_copy_consumer_finish", start);
+        }
+        (frame, fence)
+    };
+    window.set_pending_gpu_copy(copy_fence);
+    let Some(frame) = frame else {
+        return false;
+    };
+    let obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
+    obj.presented_pixels = None;
+    obj.presented_gpu_frame = Some(frame);
+    // Keep an independent UIKit bitmap texture; it may need an upload if
+    // contents or its context becomes active later.
+    obj.gles_texture_is_up_to_date = false;
+    true
+}
+
+unsafe fn copy_shared_renderbuffer(
+    gles: &mut dyn GLES,
+    cached_fbo: &mut Option<GLuint>,
+    previous: Option<SharedFrame>,
+    renderbuffer: GLuint,
+    dimensions: (u32, u32),
+    opaque: bool,
+) -> Option<SharedFrame> {
+    if dimensions.0 == 0 || dimensions.1 == 0
+        || gles.GetError() != 0
+        || gles.IsRenderbufferOES(renderbuffer) != gles11::TRUE
+    {
+        clear_internal_gl_errors(gles);
+        return None;
+    }
+    let mut old_fbo = 0;
+    let mut old_texture = 0;
+    gles.GetIntegerv(gles11::FRAMEBUFFER_BINDING_OES, &mut old_fbo);
+    gles.GetIntegerv(gles11::TEXTURE_BINDING_2D, &mut old_texture);
+    let fbo = match *cached_fbo {
+        Some(name) => name,
+        None => {
+            let mut name = 0;
+            gles.GenFramebuffersOES(1, &mut name);
+            if name == 0 {
+                clear_internal_gl_errors(gles);
+                return None;
+            }
+            *cached_fbo = Some(name);
+            name
+        }
+    };
+    gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, fbo);
+    gles.FramebufferRenderbufferOES(
+        gles11::FRAMEBUFFER_OES,
+        gles11::COLOR_ATTACHMENT0_OES,
+        gles11::RENDERBUFFER_OES,
+        renderbuffer,
+    );
+
+    let mut texture = previous.map_or(0, |frame| frame.texture);
+    let is_new = texture == 0;
+    let mut copied = false;
+    if gles.CheckFramebufferStatusOES(gles11::FRAMEBUFFER_OES) == gles11::FRAMEBUFFER_COMPLETE_OES
+        && gles.GetError() == 0
+    {
+        if is_new {
+            gles.GenTextures(1, &mut texture);
+        }
+        if texture != 0 {
+            gles.BindTexture(gles11::TEXTURE_2D, texture);
+            // The old RAM path replaces alpha with 255 for opaque layers.
+            // Copy to RGB storage in that case, RGBA otherwise, including
+            // when an opaque layer is faded by a parent animation.
+            if previous.is_some_and(|p| p.dimensions == dimensions && p.opaque == opaque) {
+                gles.CopyTexSubImage2D(
+                    gles11::TEXTURE_2D, 0, 0, 0, 0, 0,
+                    dimensions.0 as _, dimensions.1 as _,
+                );
+                crate::diagnostics::count("gpu_copy_texture_update");
+            } else {
+                let format = if opaque { gles11::RGB } else { gles11::RGBA };
+                gles.CopyTexImage2D(
+                    gles11::TEXTURE_2D, 0, format as _, 0, 0,
+                    dimensions.0 as _, dimensions.1 as _, 0,
+                );
+                gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_MIN_FILTER, gles11::LINEAR as _);
+                gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_MAG_FILTER, gles11::LINEAR as _);
+                gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_S, gles11::CLAMP_TO_EDGE as _);
+                gles.TexParameteri(gles11::TEXTURE_2D, gles11::TEXTURE_WRAP_T, gles11::CLAMP_TO_EDGE as _);
+                crate::diagnostics::count("gpu_copy_texture_allocate");
+            }
+            copied = gles.GetError() == 0;
+        }
+    }
+
+    // Do not retain guest renderbuffer storage through the compositor FBO
+    // after copying. Restore bindings even when the copy was unsuccessful.
+    gles.FramebufferRenderbufferOES(
+        gles11::FRAMEBUFFER_OES,
+        gles11::COLOR_ATTACHMENT0_OES,
+        gles11::RENDERBUFFER_OES,
+        0,
+    );
+    gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, old_fbo as _);
+    gles.BindTexture(gles11::TEXTURE_2D, old_texture as _);
+    if gles.GetError() != 0 {
+        copied = false;
+    }
+    if copied {
+        Some(SharedFrame { texture, dimensions, opaque })
+    } else {
+        if is_new && texture != 0 {
+            gles.DeleteTextures(1, &texture);
+        }
+        // Only internal GL errors have been queried. Clear any remaining ones
+        // from the rejected optimization before the ordinary compositor runs.
+        clear_internal_gl_errors(gles);
+        None
+    }
+}
+
+unsafe fn clear_internal_gl_errors(gles: &mut dyn GLES) {
+    for _ in 0..8 {
+        if gles.GetError() == 0 {
+            break;
+        }
+    }
 }

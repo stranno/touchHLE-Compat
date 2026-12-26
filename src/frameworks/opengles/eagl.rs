@@ -61,6 +61,9 @@ const kEAGLRenderingAPIOpenGLES3: EAGLRenderingAPI = 3;
 
 pub(super) struct EAGLContextHostObject {
     pub(super) gles_ctx: Option<Box<dyn GLESContext>>,
+    // First independent native guest context only, after validating actual
+    // renderbuffer sharing. Other guest sharegroups retain the CPU path.
+    compositor_shared: bool,
     /// Mapping of OpenGL ES renderbuffer names to `EAGLDrawable` instances
     /// (always `CAEAGLLayer*`). Retains the instance so it won't dangle.
     renderbuffer_drawable_bindings: Rc<RefCell<HashMap<GLuint, id>>>,
@@ -79,6 +82,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)alloc {
     let host_object = Box::new(EAGLContextHostObject {
         gles_ctx: None,
+        compositor_shared: false,
         renderbuffer_drawable_bindings: Rc::new(RefCell::new(HashMap::new())),
         fps_counter: None,
         next_frame_due: None,
@@ -160,7 +164,17 @@ pub const CLASSES: ClassExports = objc_classes! {
         return nil;
     }
 
-    let mut gles1_ins = create_gles1_ctx(env);
+    let candidate = if cfg!(target_os = "android")
+        && env.options.legacy_gpu_composition
+        && !env.framework_state.opengles.compositor_share_attempted
+    {
+        env.framework_state.opengles.compositor_share_attempted = true;
+        env.on_parent_stack_in_coroutine(|window, _options| window.try_create_shared_guest_context())
+    } else {
+        None
+    };
+    let compositor_shared = candidate.is_some();
+    let mut gles1_ins = candidate.unwrap_or_else(|| create_gles1_ctx(env));
 
     let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
     {
@@ -168,7 +182,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         log!("Driver info: {}", unsafe { gles1_ctx.driver_description() });
     }
 
-    env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(gles1_ins);
+    let host_obj = env.objc.borrow_mut::<EAGLContextHostObject>(this);
+    host_obj.gles_ctx = Some(gles1_ins);
+    host_obj.compositor_shared = compositor_shared;
 
     this
 }
@@ -343,36 +359,42 @@ pub const CLASSES: ClassExports = objc_classes! {
             return true;
         }
 
-        // The very slow and inefficient path: not only does glReadPixels()
-        // block the thread until rendering finishes, but the result has to be
-        // copied back to system RAM, and then will have to be copied to VRAM
-        // again during composition. find_fullscreen_eagl_layer() exists to
-        // avoid this.
-        log_dbg!(
-            "There is no fullscreen layer, presenting renderbuffer {:?} to layer {:?} by copying to RAM (slow path).",
-            renderbuffer,
-            drawable,
-        );
-        crate::diagnostics::count("present_readback");
-        if crate::diagnostics::enabled() {
-            crate::diagnostics::note("present-readback", format_args!("drawable={drawable:?} rb={renderbuffer} fullscreen={fullscreen_layer:?}"));
-        }
-        let diag_start = crate::diagnostics::time_start();
-        let pixels_vec = get_pixels_vec_for_presenting(env, drawable);
-        // re-borrow
-        let (pixels_vec, width, height) = {
-            let mut gles = super::sync_context(&mut env.framework_state.opengles, &mut env.objc, env.window.as_mut().unwrap(), env.current_thread);
-            unsafe {
-                read_renderbuffer(gles.as_mut(), pixels_vec)
+        // Preserve the full layer tree, including UIKit score overlays. Try a
+        // GPU-side shared renderbuffer snapshot first on the verified context.
+        // On unsupported drivers or any copy error, read the very same frame
+        // using the existing RAM path.
+        if !try_present_shared_frame(env, this, drawable, renderbuffer) {
+            // The very slow and inefficient path: not only does glReadPixels()
+            // block the thread until rendering finishes, but the result has to be
+            // copied back to system RAM, and then will have to be copied to VRAM
+            // again during composition. find_fullscreen_eagl_layer() exists to
+            // avoid this.
+            log_dbg!(
+                "There is no fullscreen layer, presenting renderbuffer {:?} to layer {:?} by copying to RAM (slow path).",
+                renderbuffer,
+                drawable,
+            );
+            crate::diagnostics::count("present_readback");
+            if crate::diagnostics::enabled() {
+                crate::diagnostics::note("present-readback", format_args!("drawable={drawable:?} rb={renderbuffer} fullscreen={fullscreen_layer:?}"));
             }
-        };
-        if crate::diagnostics::enabled() {
-            crate::diagnostics::note("readback-size", format_args!("drawable={drawable:?} dimensions={width}x{height}"));
+            let diag_start = crate::diagnostics::time_start();
+            let pixels_vec = get_pixels_vec_for_presenting(env, drawable);
+            // re-borrow
+            let (pixels_vec, width, height) = {
+                let mut gles = super::sync_context(&mut env.framework_state.opengles, &mut env.objc, env.window.as_mut().unwrap(), env.current_thread);
+                unsafe {
+                    read_renderbuffer(gles.as_mut(), pixels_vec)
+                }
+            };
+            if crate::diagnostics::enabled() {
+                crate::diagnostics::note("readback-size", format_args!("drawable={drawable:?} dimensions={width}x{height}"));
+            }
+            present_pixels(env, drawable, pixels_vec, width, height);
+            crate::diagnostics::time_end("readback_total", diag_start);
         }
-        present_pixels(env, drawable, pixels_vec, width, height);
-        crate::diagnostics::time_end("readback_total", diag_start);
         if pacing && env.current_thread == 0 {
-            // Present the newly copied frame immediately. UIKit overlays still
+            // Present the submitted snapshot immediately. UIKit overlays still
             // require composition; do not take the fullscreen shortcut over them.
             let _ = crate::frameworks::core_animation::recomposite_if_necessary(env, true);
         }
@@ -386,6 +408,58 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Only the first verified Android guest context can use this route. The
+/// guest doesn't mutate any of its GL bindings for the transfer; the internal
+/// context copies the shared renderbuffer after its producer fence.
+fn try_present_shared_frame(env: &mut Environment, context: id, drawable: id, renderbuffer: GLuint) -> bool {
+    if !cfg!(target_os = "android")
+        || !env.options.legacy_gpu_composition
+        || env.current_thread != 0
+        || !env.objc.borrow::<EAGLContextHostObject>(context).compositor_shared
+        || *env.framework_state.opengles.current_ctx_for_thread(env.current_thread) != Some(context)
+    {
+        return false;
+    }
+
+    let start = crate::diagnostics::time_start();
+    let (dimensions, producer_fence) = {
+        let window = env.window.as_mut().unwrap();
+        let sync = window.shared_gpu_sync();
+        let mut gles = super::sync_context(
+            &mut env.framework_state.opengles,
+            &mut env.objc,
+            window,
+            env.current_thread,
+        );
+        let (width, height) = unsafe { get_renderbuffer_size(gles.as_mut()) };
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let fence = sync.and_then(|sync| sync.insert(gles.as_mut()));
+        if fence.is_none() {
+            let finish_start = crate::diagnostics::time_start();
+            unsafe { gles.Finish() };
+            crate::diagnostics::time_end("gpu_copy_producer_finish", finish_start);
+        }
+        ((width as u32, height as u32), fence)
+    };
+
+    let copied = crate::frameworks::core_animation::present_shared_renderbuffer(
+        env, drawable, renderbuffer, dimensions, producer_fence,
+    );
+    crate::diagnostics::time_end("gpu_copy_total", start);
+    if copied {
+        crate::diagnostics::count("present_gpu_copy");
+        true
+    } else {
+        // Do not repeatedly probe a rejected driver/format every frame.
+        env.objc.borrow_mut::<EAGLContextHostObject>(context).compositor_shared = false;
+        crate::diagnostics::count("gpu_copy_fallback");
+        log!("Shared renderbuffer copy failed; restoring RAM readback for this EAGL context");
+        false
+    }
+}
 
 /// Charge time already spent in readback/composition against the pacing wait.
 fn finish_present_wait(env: &mut Environment, old_wait: Option<Duration>, deadline: Option<Instant>, pacing: bool) {

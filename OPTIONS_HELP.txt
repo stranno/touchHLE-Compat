@@ -275,6 +275,13 @@ Other options:
         coalesce periodic compositor refreshes. Keeps the normal FPS limit.
         Disabled by default except in the per-app compatibility profile.
 
+    --legacy-gpu-composition / --no-legacy-gpu-composition
+        On Android native GLES, try sharing the first guest EAGL context with
+        the compositor and copying presented renderbuffers directly to GPU
+        textures. Keep UIKit overlays. Fall back to RAM readback if context
+        sharing or copying fails. Disabled by default except in the per-app
+        compatibility profile; the negative option permits A/B testing.
+
     --legacy-2d-audio / --no-legacy-2d-audio
         Bypass OpenAL spatial attenuation for legacy apps with inaudible
         effects. Preserves guest gain and pitch. Disabled by default.

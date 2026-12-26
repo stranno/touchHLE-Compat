@@ -39,8 +39,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 /// context for compositing, separate from any OpenGL ES contexts the app uses
 /// for its rendering. When we have a `CAEAGLLayer` though, we need to transfer
 /// a rendered frame from the app's context to the compositor's context, and
-/// unfortunately the most practical way to do this is `glReadPixels()`, which
-/// is highly inefficient. To make things efficient, then, we have a shortcut:
+/// the portable fallback is `glReadPixels()`, which is highly inefficient.
+/// Native Android contexts can opt into a verified shared-renderbuffer copy.
+/// To make things efficient, we also have a shortcut:
 /// if the result of composition would be identical to the rendered frame, i.e.
 /// there's a single full-screen layer, we skip transferring between contexts
 /// and present it directly from the app's context. This function is used to
@@ -144,4 +145,8 @@ pub fn present_pixels(env: &mut Environment, layer: id, pixels: Vec<u8>, width: 
     let host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
     host_obj.presented_pixels = Some((pixels, width, height));
     host_obj.gles_texture_is_up_to_date = false;
+    let retired = host_obj.presented_gpu_frame.take();
+    if let Some(frame) = retired {
+        super::composition::retire_gpu_texture(env, frame.texture);
+    }
 }

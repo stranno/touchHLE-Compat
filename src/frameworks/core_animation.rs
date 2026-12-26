@@ -19,6 +19,7 @@ mod animation;
 mod composition;
 
 pub use composition::recomposite_if_necessary;
+pub(crate) use composition::present_shared_renderbuffer;
 
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::time::CFTimeInterval;

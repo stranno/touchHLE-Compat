@@ -29,6 +29,8 @@ pub struct State {
     /// Current EAGLContext for each thread
     current_ctxs: std::collections::HashMap<crate::ThreadId, Option<crate::objc::id>>,
     strings_cache: std::collections::HashMap<GLenum, ConstPtr<u8>>,
+    // Do not unintentionally merge otherwise independent guest sharegroups.
+    compositor_share_attempted: bool,
 }
 impl State {
     fn current_ctx_for_thread(&mut self, thread: crate::ThreadId) -> &mut Option<crate::objc::id> {
@@ -43,6 +45,9 @@ fn sync_context<'objc, 'win: 'objc>(
     window: &'win mut crate::window::Window,
     current_thread: crate::ThreadId,
 ) -> Box<dyn crate::gles::GLES + 'objc> {
+    // A prior compositor command may still be reading a shared renderbuffer.
+    // Wait only on the first guest GL operation after that copy.
+    window.wait_for_pending_gpu_copy();
     let gles_ctx = get_thread_context(state, objc, current_thread);
     gles_ctx.make_current(window)
 }

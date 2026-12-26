@@ -34,6 +34,15 @@ use crate::objc::{
 use crate::Environment;
 use std::collections::{HashMap, HashSet};
 
+/// GPU-side snapshot of the presented EAGL renderbuffer. This texture belongs
+/// to the compositor, not the guest, and is distinct from UIKit bitmap storage.
+#[derive(Clone, Copy)]
+pub(super) struct SharedFrame {
+    pub(super) texture: crate::gles::gles11_raw::types::GLuint,
+    pub(super) dimensions: (u32, u32),
+    pub(super) opaque: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct CALayerHostObject {
     /// Possibly nil, usually a UIView. This is a weak reference.
@@ -65,6 +74,7 @@ pub(super) struct CALayerHostObject {
     pub(super) drawable_properties: id,
     /// For CAEAGLLayer only (internal state for compositor)
     pub(super) presented_pixels: Option<(Vec<u8>, u32, u32)>,
+    pub(super) presented_gpu_frame: Option<SharedFrame>,
     /// Internal, only exposed when calling `drawLayer:inContext:`
     pub(super) cg_context: Option<CGContextRef>,
     /// Internal state for compositor
@@ -149,6 +159,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         contents: nil,
         drawable_properties: nil,
         presented_pixels: None,
+        presented_gpu_frame: None,
         cg_context: None,
         gles_texture: None,
         gles_texture_is_up_to_date: false,
@@ -170,10 +181,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         contents,
         superlayer,
         cg_context,
+        ref mut presented_gpu_frame,
         ref mut sublayers,
         ..
     } = env.objc.borrow_mut(this);
     let sublayers = std::mem::take(sublayers);
+    let retired_gpu_frame = presented_gpu_frame.take();
+    if let Some(frame) = retired_gpu_frame {
+        super::composition::retire_gpu_texture(env, frame.texture);
+    }
 
     if drawable_properties != nil {
         release(env, drawable_properties);

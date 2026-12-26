@@ -37,6 +37,10 @@ impl GLESContext for GLES1NativeContext {
         })
     }
 
+    fn is_native_gles1(&self) -> bool {
+        true
+    }
+
     fn make_current<'gl_ctx, 'win: 'gl_ctx>(
         &'gl_ctx mut self,
         window: &'win mut Window,

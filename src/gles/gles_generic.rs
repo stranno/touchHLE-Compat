@@ -31,6 +31,12 @@ pub trait GLESContext {
     where
         Self: Sized;
 
+    /// Only the Android native GLES implementation is eligible for the
+    /// opt-in shared-renderbuffer compositor path.
+    fn is_native_gles1(&self) -> bool {
+        false
+    }
+
     /// Make this context (and any underlying context) the active OpenGL
     /// context.
     ///
