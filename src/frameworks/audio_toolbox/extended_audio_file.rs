@@ -8,10 +8,7 @@
 //! Wraps Audio File Services with support for identical PCM formats and
 //! unsigned 8-bit to signed 16-bit PCM conversion.
 
-use super::audio_file::{
-    kAudioFileBadPropertySizeError, kAudioFilePropertyDataFormat, kAudioFileReadPermission,
-    property_size, AudioFileClose, AudioFileGetProperty, AudioFileID, AudioFileOpenURL,
-};
+use super::audio_file::{kAudioFileReadPermission, AudioFileClose, AudioFileID, AudioFileOpenURL};
 use super::audio_queue::is_supported_audio_format;
 use super::audio_unit::AudioBufferList;
 use crate::dyld::{export_c_func, FunctionExports};
@@ -56,7 +53,11 @@ type ExtAudioFileRef = MutPtr<OpaqueExtAudioFile>;
 type ExtAudioFilePropertyID = u32;
 const kExtAudioFileProperty_FileDataFormat: ExtAudioFilePropertyID = fourcc(b"ffmt");
 const kExtAudioFileProperty_ClientDataFormat: ExtAudioFilePropertyID = fourcc(b"cfmt");
-const INVALID_FORMAT: OSStatus = fourcc(b"fmt?") as OSStatus;
+const kExtAudioFileProperty_FileLengthFrames: ExtAudioFilePropertyID = fourcc(b"#frm");
+const kExtAudioFileError_InvalidProperty: OSStatus = -66561;
+const kExtAudioFileError_InvalidPropertySize: OSStatus = -66562;
+const kExtAudioFileError_NonPCMClientFormat: OSStatus = -66563;
+const INVALID_FORMAT: OSStatus = -66566; // kExtAudioFileError_InvalidDataFormat
 const READ_ERROR: OSStatus = fourcc(b"wht?") as OSStatus;
 
 /// Only packed unsigned 8-bit to signed little-endian 16-bit PCM at the
@@ -142,35 +143,55 @@ fn ExtAudioFileGetProperty(
 ) -> OSStatus {
     return_if_null!(in_ext_audio_file);
 
-    let audio_file_property_id = match in_property_id {
-        kExtAudioFileProperty_FileDataFormat => kAudioFilePropertyDataFormat,
-        _ => unimplemented!(
-            "Unimplemented property ID: {}",
-            debug_fourcc(in_property_id)
-        ),
-    };
+    return_if_null!(io_property_data_size);
+    return_if_null!(out_property_data);
 
-    let required_size = property_size(audio_file_property_id);
-    if env.mem.read(io_property_data_size) != required_size {
-        log!("Warning: ExtAudioFileGetProperty() failed");
-        return kAudioFileBadPropertySizeError;
+    let required_size = match in_property_id {
+        kExtAudioFileProperty_FileDataFormat | kExtAudioFileProperty_ClientDataFormat =>
+            guest_size_of::<AudioStreamBasicDescription>(),
+        kExtAudioFileProperty_FileLengthFrames => guest_size_of::<i64>(),
+        _ => {
+            log!("ExtAudioFileGetProperty: unsupported property {}", debug_fourcc(in_property_id));
+            return kExtAudioFileError_InvalidProperty;
+        }
+    };
+    if env.mem.read(io_property_data_size) < required_size {
+        log!("ExtAudioFileGetProperty: insufficient buffer for {}", debug_fourcc(in_property_id));
+        return kExtAudioFileError_InvalidPropertySize;
     }
 
-    let host_object = env
-        .framework_state
-        .audio_toolbox
-        .extended_audio_file
-        .extended_audio_files
-        .get(&in_ext_audio_file)
-        .unwrap();
+    let host_object = env.framework_state.audio_toolbox.extended_audio_file
+        .extended_audio_files.get(&in_ext_audio_file).unwrap();
+    let file_format = host_object.file_data_format;
+    let client_format = host_object.client_data_format.unwrap_or(file_format);
+    let audio_file_id = host_object.guest_audio_file;
+    match in_property_id {
+        kExtAudioFileProperty_FileDataFormat => {
+            env.mem.write(out_property_data.cast(), file_format);
+        }
+        kExtAudioFileProperty_ClientDataFormat => {
+            env.mem.write(out_property_data.cast(), client_format);
+        }
+        kExtAudioFileProperty_FileLengthFrames => {
+            let byte_count = super::audio_file::State::get(&mut env.framework_state)
+                .audio_files[&audio_file_id].audio_file.byte_count();
+            // The property is a signed 64-bit count of SOURCE sample frames.
+            // Neither the client byte width nor number of bytes read affects it.
+            let Some(frames) = crate::audio::pcm_conversion::file_length_frames(
+                byte_count, file_format.bytes_per_frame,
+            ) else {
+                return INVALID_FORMAT;
+            };
+            env.mem.write(out_property_data.cast(), frames);
+            if crate::diagnostics::enabled() {
+                crate::diagnostics::note("audio-length", format_args!("frames={frames} file_bytes={byte_count}"));
+            }
+        }
+        _ => unreachable!(),
+    }
+    env.mem.write(io_property_data_size, required_size);
 
-    AudioFileGetProperty(
-        env,
-        host_object.guest_audio_file,
-        audio_file_property_id,
-        io_property_data_size,
-        out_property_data,
-    )
+    0 // success
 }
 
 fn ExtAudioFileSetProperty(
@@ -182,18 +203,22 @@ fn ExtAudioFileSetProperty(
 ) -> OSStatus {
     return_if_null!(in_ext_audio_file);
 
-    assert_eq!(in_property_id, kExtAudioFileProperty_ClientDataFormat);
-    assert_eq!(
-        in_property_data_size,
-        guest_size_of::<AudioStreamBasicDescription>()
-    );
+    return_if_null!(in_property_data);
+    if in_property_id != kExtAudioFileProperty_ClientDataFormat {
+        log!("ExtAudioFileSetProperty: unsupported property {}", debug_fourcc(in_property_id));
+        return kExtAudioFileError_InvalidProperty;
+    }
+    if in_property_data_size != guest_size_of::<AudioStreamBasicDescription>() {
+        return kExtAudioFileError_InvalidPropertySize;
+    }
 
     let audio_desc_ptr: ConstPtr<AudioStreamBasicDescription> = in_property_data.cast();
     let client_audio_desc = env.mem.read(audio_desc_ptr);
     log_dbg!("ExtAudioFileSetProperty {:?}", client_audio_desc);
-    if client_audio_desc.format_id != kAudioFormatLinearPCM
-        || !is_supported_audio_format(&client_audio_desc)
-    {
+    if client_audio_desc.format_id != kAudioFormatLinearPCM {
+        return kExtAudioFileError_NonPCMClientFormat;
+    }
+    if !is_supported_audio_format(&client_audio_desc) {
         return INVALID_FORMAT;
     }
 
@@ -253,7 +278,8 @@ fn ExtAudioFileRead(
         return INVALID_FORMAT;
     }
     // Never exceed the caller's buffer capacity; read only complete frames.
-    let requested = env.mem.read(io_number_frames).min(capacity / client_bytes_per_frame);
+    let requested_frames = env.mem.read(io_number_frames);
+    let requested = requested_frames.min(capacity / client_bytes_per_frame);
     let audio_file = &mut super::audio_file::State::get(&mut env.framework_state)
         .audio_files.get_mut(&file_id).unwrap().audio_file;
     let available = audio_file.byte_count().saturating_sub(offset) / u64::from(source_bytes_per_frame);
@@ -280,7 +306,13 @@ fn ExtAudioFileRead(
         complete_frames as u32
     };
     env.mem.write(io_number_frames, read_frames);
-    audio_buffer_list.buffers[0].data_byte_size = read_frames * client_bytes_per_frame;
+    let output_bytes = read_frames * client_bytes_per_frame;
+    audio_buffer_list.buffers[0].data_byte_size = output_bytes;
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("audio-read", format_args!(
+            "requested_frames={requested_frames} returned_frames={read_frames} capacity={capacity} output_bytes={output_bytes}"
+        ));
+    }
 
     let host_object = State::get(&mut env.framework_state)
         .extended_audio_files.get_mut(&in_ext_audio_file).unwrap();

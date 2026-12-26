@@ -13,9 +13,24 @@ pub(crate) fn expand_u8_to_s16le(output: &mut [u8], samples: usize) {
     }
 }
 
+/// Number of complete frames in source PCM, regardless of the client format.
+pub(crate) fn file_length_frames(bytes: u64, source_bytes_per_frame: u32) -> Option<i64> {
+    i64::try_from(bytes.checked_div(u64::from(source_bytes_per_frame))?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_length_uses_source_format_not_client_format() {
+        assert_eq!(file_length_frames(11025, 1), Some(11025)); // PCM8 mono
+        assert_eq!(file_length_frames(22050, 2), Some(11025)); // PCM16 mono
+        assert_eq!(file_length_frames(44100, 4), Some(11025)); // PCM16 stereo
+        assert_eq!(file_length_frames(7, 4), Some(1));
+        assert_eq!(file_length_frames(0, 1), Some(0));
+        assert_eq!(file_length_frames(100, 0), None);
+        assert_eq!(file_length_frames(u64::MAX, 1), None);
+    }
     #[test]
     fn endpoints_silence_and_order() {
         let mut dest = [0, 127, 128, 129, 255, 0, 0, 0, 0, 0];
