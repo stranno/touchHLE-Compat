@@ -482,6 +482,7 @@ pub(super) fn exit(env: &mut Environment) {
         let _: () = msg![env; pool drain];
     };
 
+    crate::diagnostics::finish("application exit");
     std::process::exit(0);
 }
 

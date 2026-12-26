@@ -237,6 +237,9 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         };
 
         let view: id = msg![env; window hitTest:location_in_window withEvent:event];
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("touch-hit", format_args!("window={window:?} point={location_in_window:?} hit={view:?}"));
+        }
         if view == nil {
             log!(
                 "Couldn't find a view for touch at {:?} in window {:?}, discarding",

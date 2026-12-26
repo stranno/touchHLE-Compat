@@ -1365,6 +1365,7 @@ impl Environment {
                 },
                 Err(e) => {
                     let Some(mut env) = panic_cell.take() else {
+                        crate::diagnostics::finish("guest execution panic without recovered environment");
                         log_no_panic!("Did not recieve env from coroutine unwind, must abort!");
                         std::process::exit(-1)
                     };
@@ -1375,6 +1376,7 @@ impl Environment {
                     echo!("Register state immediately after panic:");
                     env.dump_all_regs();
                     env.stack_trace_all();
+                    crate::diagnostics::finish("guest execution panic");
 
                     if env.options.popup_errors {
                         let error_string = if let Some(s) = e.downcast_ref::<&str>() {
@@ -1459,6 +1461,7 @@ impl Environment {
                     if let Some(window) = self.window.as_mut() {
                         window.on_main_stack = true;
                     };
+                    crate::diagnostics::finish("scheduler panic");
                     if self.options.popup_errors {
                         let error_string = if let Some(s) = e.downcast_ref::<&str>() {
                             s
@@ -1490,6 +1493,7 @@ impl Environment {
                     std::panic::resume_unwind(e);
                 }
             }
+            crate::diagnostics::tick();
             curr_host_context = old_context.unwrap();
         }
     }
@@ -1647,9 +1651,11 @@ impl Environment {
                 .remaining_ticks
                 .is_none_or(|remaining_ticks| remaining_ticks > 0)
             {
+                let diag_start = crate::diagnostics::time_start();
                 let state = self
                     .cpu
                     .run_or_step(&mut self.mem, self.remaining_ticks.as_mut());
+                crate::diagnostics::time_end("dynarmic", diag_start);
 
                 match self.handle_cpu_state(state) {
                     ThreadNextAction::Continue => {
@@ -1855,7 +1861,10 @@ impl Environment {
             if let Some(next_awakening) = next_awakening {
                 let duration = next_awakening.duration_since(Instant::now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
+                let diag_start = crate::diagnostics::time_start();
                 std::thread::sleep(duration);
+                crate::diagnostics::time_end("scheduler_idle", diag_start);
+                crate::diagnostics::tick();
                 // Try again, there should be some thread awake now (or
                 // there will be soon, since timing is approximate).
                 continue;

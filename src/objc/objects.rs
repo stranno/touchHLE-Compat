@@ -176,6 +176,9 @@ impl super::ObjC {
                 refcount,
             },
         );
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::object(format_args!("alloc {ptr:?} class={isa:?} refcount={refcount:?} size={instance_size}"));
+        }
         ptr
     }
 
@@ -312,6 +315,9 @@ impl super::ObjC {
             panic!("Attempt to increment refcount on static-lifetime object {object:?}!");
         };
         *refcount = refcount.checked_add(1).unwrap();
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::object(format_args!("retain {object:?} count={refcount}"));
+        }
     }
 
     /// Decrease the refcount of a reference-counted object. Do not call this
@@ -329,6 +335,9 @@ impl super::ObjC {
             // Might mean a missing `release` override.
             panic!("Attempt to decrement refcount on static-lifetime object {object:?}!");
         };
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::object(format_args!("release {object:?} count_before={refcount}"));
+        }
         if refcount.get() == 1 {
             entry.refcount = None;
             true
@@ -341,6 +350,9 @@ impl super::ObjC {
     /// Deallocate an object. Do not call this directly unless you're
     /// implementing `dealloc` and are sure you don't need to do a super-call.
     pub fn dealloc_object(&mut self, object: id, mem: &mut Mem) {
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::object(format_args!("dealloc {object:?}"));
+        }
         let HostObjectEntry {
             host_object,
             refcount,

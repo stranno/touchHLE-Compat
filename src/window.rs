@@ -871,9 +871,26 @@ impl Window {
     /// Pop an event from the queue (in FIFO order, except for high priority
     /// events)
     pub fn pop_event(&mut self) -> Option<Event> {
-        self.high_priority_event
+        let event = self.high_priority_event
             .take()
-            .or_else(|| self.event_queue.pop_front())
+            .or_else(|| self.event_queue.pop_front());
+        if crate::diagnostics::enabled() {
+            match &event {
+                Some(Event::TouchesDown(coords)) => {
+                    crate::diagnostics::count("touch_down");
+                    crate::diagnostics::note("touch-down", format_args!("{coords:?}"));
+                }
+                Some(Event::TouchesMove(_)) => crate::diagnostics::count("touch_move"),
+                Some(Event::TouchesUp(coords)) => {
+                    crate::diagnostics::count("touch_up");
+                    crate::diagnostics::note("touch-up", format_args!("{coords:?}"));
+                }
+                Some(Event::TextInput(_)) => crate::diagnostics::count("text_input"), // no typed text
+                Some(_) => crate::diagnostics::count("other_event"),
+                None => {}
+            }
+        }
+        event
     }
 
     fn controller_added(&mut self, joystick_idx: u32) {
@@ -1266,7 +1283,10 @@ impl Window {
     /// Swap front-buffer and back-buffer so the result of OpenGL rendering is
     /// presented.
     pub fn swap_window(&self) {
+        let diag_start = crate::diagnostics::time_start();
         self.window.gl_swap_window();
+        crate::diagnostics::time_end("host_swap", diag_start);
+        crate::diagnostics::frame(false);
     }
 
     /// Consider the emulated device to be rotated to a particular orientation.

@@ -1,278 +1,202 @@
-name: Build touchHLE
+name: touchHLE compatibility diagnostic
 
+# A pushed diagnostic commit builds both targets once. Manual retries can select
+# one target. No tag/create/PR builds on this private testing branch.
 on:
   push:
-    branches: [ "trunk" ]
-  pull_request:
-    branches: [ "trunk" ]
-  create: # for tags
+    branches: [legacy-compat-diag]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target to build
+        type: choice
+        options: [both, windows, android]
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: touchhle-compat-${{ github.ref }}-${{ inputs.platform || 'both' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-osx:
-
-    runs-on: macos-15
-
+  windows:
+    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows'
+    runs-on: windows-2022
+    timeout-minutes: 90
     steps:
-      # actions/checkout really doesn't work well with git-describe for some
-      # reason (most likely it strips the annotation off the tag somehow).
-      - name: Checkout touchHLE
-        shell: bash # windows :)
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Prepare Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update; rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: compat-windows-release
+      - uses: actions/cache@v4
+        id: boost
+        with:
+          path: vendor/boost
+          key: touchhle-boost-1-81-0-windows
+      - name: Download Boost
+        if: steps.boost.outputs.cache-hit != 'true'
+        shell: pwsh
         run: |
-          mkdir -p "$GITHUB_WORKSPACE"
-          git clone https://github.com/touchHLE/touchHLE "$GITHUB_WORKSPACE"
-          cd "$GITHUB_WORKSPACE"
-          git fetch origin "$GITHUB_REF"
-          git checkout "$GITHUB_SHA" # avoid race condition if branch/tag changes
-      - name: Install clang-format
-        run: brew install clang-format
-      - name: Check formatting
-        run: dev-scripts/format.sh --check
-      - name: Get Submodules
-        run: git submodule update --init
-      - name: Install Boost
-        run: brew install boost
-      - name: Try to get cached copy of cmake
-        id: cache-cmake
-        uses: actions/cache@v3
+          curl.exe -fL --retry 5 --retry-all-errors -o boost.7z https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x boost.7z -ovendor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item vendor/boost_1_81_0 vendor/boost
+      - uses: actions/cache@v4
+        id: cmake
         with:
           path: vendor/cmake
-          key: cmake_3_31_6_macos
-      - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-        name: Download Cmake
-        run: curl -L -O "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz"
-      - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-        name: Extract Cmake
-        run: tar xzvf "cmake-3.31.6-macos-universal.tar.gz" -C vendor && mv "vendor/cmake-3.31.6-macos-universal/CMake.app/Contents/" vendor/cmake && rm -rf vendor/cmake-3.31.6-macos-universal
-      # This is the earliest point at which we can do linting: clippy will end up
-      # building dynarmic, which needs Boost, but we don't need LLVM until
-      # building tests.
-      - name: Lint
-        run: dev-scripts/lint.sh
+          key: touchhle-cmake-3-31-6-windows
+      - name: Download pinned CMake
+        if: steps.cmake.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          curl.exe -fL --retry 5 --retry-all-errors -o cmake.zip https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x cmake.zip -ovendor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item vendor/cmake-3.31.6-windows-x86_64 vendor/cmake
+      - name: Build once (release)
+        shell: pwsh
         env:
-          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
-      - name: Try to get cached copy of LLVM
-        id: cache-llvm
-        uses: actions/cache@v3
-        with:
-          path: tests/llvm
-          key: llvm_12_0_0_macOS_x64
-      - if: ${{ steps.cache-llvm.outputs.cache-hit != 'true' }}
-        name: Download LLVM
-        run: curl -L -O "https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.0/clang+llvm-12.0.0-x86_64-apple-darwin.tar.xz"
-      - if: ${{ steps.cache-llvm.outputs.cache-hit != 'true' }}
-        name: Extract LLVM
-        run: tar -xf clang+llvm-12.0.0-x86_64-apple-darwin.tar.xz && mkdir tests/llvm && mv clang+llvm-12.0.0-x86_64-apple-darwin/* tests/llvm
-      - name: Get copy of common-3.0-sdk
-        run: cd ${{ github.workspace }}/tests && curl -L https://github.com/touchHLE/common-3.0-sdk/releases/latest/download/common-3.0.sdk-macOS-universal.tar.gz | tar xzv
-      - name: Install x86_64 toolchain
-        run: rustup target add x86_64-apple-darwin
-      - name: Test
-        run: cargo test --target x86_64-apple-darwin
-        env:
-          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
-      # This step ensures that our non-iOS-specific tests are passing on macOS itself!
-      - name: Sanity check tests
-        run: cc tests/TestApp_source/cli_tests.m tests/TestApp_source/CGAffineTransform.c tests/TestApp_source/SyncTester.m tests/TestApp_source/RespondsToSelector.m tests/TestApp_source/AutoReleasePoolTest.m tests/TestApp_source/Initialize.m -framework CoreFoundation -framework Foundation -framework CoreGraphics -DDEFINE_ME_WHEN_BUILDING_ON_MACOS -DTestApp_cli_tests_main=main -ObjC && ./a.out
-      - name: Build
-        run: cargo build --target x86_64-apple-darwin --release
-        env:
-          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
-      - name: Create .app bundle
-        run: cd dev-scripts && ./make-macos-bundle.sh ../target/x86_64-apple-darwin/release/touchHLE "`cargo run --package touchHLE_version`" "`cargo run --package touchHLE_version -- --branding`" && mkdir touchHLE-dmg-src && mv *.app touchHLE-dmg-src/ && hdiutil create -volname touchHLE -srcfolder touchHLE-dmg-src touchHLE.dmg && mv touchHLE.dmg ..
+          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake.exe
+        run: cargo build --locked --release --bin touchHLE
+      - name: Bundle Windows executable
+        shell: bash
+        run: cd dev-scripts && ./make-windows-bundle.sh ../target/release/touchHLE.exe && mv touchHLE_windows_bundle/ ..
       - uses: actions/upload-artifact@v4
         with:
-          name: touchHLE_macOS_x86_64
-          path: touchHLE.dmg
+          name: touchHLE-Compat-Windows-x64
+          path: touchHLE_windows_bundle/
+          if-no-files-found: error
+
+  android:
+    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RUST_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: compat-android-arm64-release
+          # Avoid restoring cross-target native CMake outputs with stale paths.
+          cache-targets: false
+          cache-bin: true
+      - name: Install cargo-ndk if absent
+        shell: bash
+        run: |
+          if ! cargo ndk --version 2>/dev/null | grep -q '3\.5\.4'; then
+            cargo install cargo-ndk --version 3.5.4 --locked --force
+          fi
+      - uses: actions/cache@v4
+        id: boost
+        with:
+          path: vendor/boost
+          key: touchhle-boost-1-81-0-linux
+      - name: Download Boost
+        if: steps.boost.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 5 --retry-all-errors -o boost.7z https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z
+          7z x boost.7z -ovendor
+          mv vendor/boost_1_81_0 vendor/boost
+      - uses: actions/cache@v4
+        id: cmake
+        with:
+          path: vendor/cmake
+          key: touchhle-cmake-3-31-6-linux
+      - name: Download pinned CMake
+        if: steps.cmake.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 5 --retry-all-errors -o cmake.tgz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+          tar xzf cmake.tgz -C vendor
+          mv vendor/cmake-3.31.6-linux-x86_64 vendor/cmake
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+      - name: Install upstream Android SDK/NDK requirements
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK not configured}}"
+          for attempt in 1 2 3; do
+            if sdkmanager --sdk_root="$sdk_root" --install "platforms;android-31" "build-tools;35.0.0" "ndk;25.2.9519653"; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 10
+          done
+          test -f "$sdk_root/platforms/android-31/android.jar"
+          test -x "$sdk_root/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s/ndk/25.2.9519653\n' "$sdk_root" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$sdk_root" > android/local.properties
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: false
+      - name: Restore optional persistent diagnostic debug key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          fi
+      - name: Build once (release ARM64)
+        working-directory: android
+        env:
+          CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee ../touchHLE-android-build.log
+          cp app/build/outputs/apk/release/app-release.apk ../touchHLE-Compat-Android-arm64.apk
+      - name: Verify APK contents and signature
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile('touchHLE-Compat-Android-arm64.apk') as apk:
+              for name in ('lib/arm64-v8a/libtouchHLE.so', 'lib/arm64-v8a/libSDL2.so', 'assets/touchHLE_default_options.txt'):
+                  assert name in apk.namelist(), name
+              assert b'com.nny.snowcraftgame: --compat-trace' in apk.read('assets/touchHLE_default_options.txt')
+          PY
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify touchHLE-Compat-Android-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TestApp_built_on_macOS
-          path: tests/TestApp.app
-
-  build-android:
-
-    runs-on: ubuntu-latest
-
-    steps:
-    # actions/checkout really doesn't work well with git-describe for some
-    # reason (most likely it strips the annotation off the tag somehow).
-    - name: Checkout touchHLE
-      shell: bash # windows :)
-      run: |
-        mkdir -p "$GITHUB_WORKSPACE"
-        git clone https://github.com/touchHLE/touchHLE "$GITHUB_WORKSPACE"
-        cd "$GITHUB_WORKSPACE"
-        git fetch origin "$GITHUB_REF"
-        git checkout "$GITHUB_SHA" # avoid race condition if branch/tag changes
-    - name: Check formatting
-      run: dev-scripts/format.sh --check
-    - name: Get Submodules
-      run: git submodule update --init
-    - name: Try to get cached copy of Boost
-      id: cache-boost
-      uses: actions/cache@v3
-      with:
-        path: vendor/boost
-        key: boost_1_81_0
-    - if: ${{ steps.cache-boost.outputs.cache-hit != 'true' }}
-      name: Download Boost
-      run: curl -L -o boost_1_81_0.7z "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
-    - if: ${{ steps.cache-boost.outputs.cache-hit != 'true' }}
-      name: Extract Boost
-      run: 7z -ovendor x boost_1_81_0.7z && mv vendor/boost_1_81_0 vendor/boost
-    - name: Try to get cached copy of cmake
-      id: cache-cmake
-      uses: actions/cache@v3
-      with:
-        path: vendor/cmake
-        key: cmake_3_31_6_linux
-    - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-      name: Download Cmake
-      run: curl -L -O "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz"
-    - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-      name: Extract Cmake
-      run: tar xzvf "cmake-3.31.6-linux-x86_64.tar.gz" -C vendor && mv vendor/cmake-3.31.6-linux-x86_64 vendor/cmake
-    - name: Install AArch64 Android Rust toolchain
-      run: rustup target add aarch64-linux-android
-    - name: Install cargo-ndk
-      run: cargo install cargo-ndk@3.5.4
-    # Gradle version compatibility is a nightmare and we refuse to use gradlew.
-    - name: Try to get a cached copy of Gradle
-      id: cache-gradle
-      uses: actions/cache@v3
-      with:
-        path: gradle
-        key: gradle-8.11.1
-    - if: ${{ steps.cache-gradle.outputs.cache-hit != 'true' }}
-      name: Download Gradle
-      run: curl -L -o gradle-8.11.1-bin.zip "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
-    - if: ${{ steps.cache-gradle.outputs.cache-hit != 'true' }}
-      name: Extract Gradle
-      run: 7z -ogradle x gradle-8.11.1-bin.zip
-    # We need to install the correct version of Android NDK manually
-    - name: Try to get a cached copy of Android NDK
-      id: cache-android-ndk
-      uses: actions/cache@v3
-      with:
-        path: android-ndk
-        key: android-ndk-r25c
-    - if: ${{ steps.cache-android-ndk.outputs.cache-hit != 'true' }}
-      name: Download Android NDK
-      run: curl -L -o android-ndk-r25c-linux.zip "https://dl.google.com/android/repository/android-ndk-r25c-linux.zip"
-    - if: ${{ steps.cache-android-ndk.outputs.cache-hit != 'true' }}
-      name: Extract Android NDK
-      run: 7z -oandroid-ndk -snld x android-ndk-r25c-linux.zip
-    - name: Link Android NDK
-      run: ln -s $PWD'/android-ndk/android-ndk-r25c' $ANDROID_SDK_ROOT'/ndk/25.2.9519653'
-    # Why isn't there a command for this?
-    - name: Generate local.properties file
-      run: echo 'sdk.dir='$ANDROID_SDK_ROOT > android/local.properties
-    - name: Lint
-      run: dev-scripts/lint.sh ndk -t arm64-v8a
-      env:
-        # The version should match the ndkVersion defined in `android\app\build.gradle`
-        ANDROID_NDK_ROOT: '/usr/local/lib/android/sdk/ndk/25.2.9519653'
-        ANDROID_NDK: '/usr/local/lib/android/sdk/ndk/25.2.9519653'
-        ANDROID_NDK_HOME: '/usr/local/lib/android/sdk/ndk/25.2.9519653'
-        CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
-    # Don't attempt to run tests (can't run on Android).
-    - name: Build for Android
-      run: cd android && ../gradle/gradle-8.11.1/bin/gradle assembleRelease && mv app/build/outputs/apk/release/app-release.apk ../touchHLE.apk
-      env:
-        # The version should match the ndkVersion defined in `android\app\build.gradle`
-        ANDROID_NDK_ROOT: '/usr/local/lib/android/sdk/ndk/25.2.9519653'
-        CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
-    - uses: actions/upload-artifact@v4
-      with:
-        name: touchHLE_Android_AArch64
-        path: touchHLE.apk
-
-  build-win:
-
-    runs-on: windows-2022
-
-    steps:
-    # actions/checkout really doesn't work well with git-describe for some
-    # reason (most likely it strips the annotation off the tag somehow).
-    - name: Checkout touchHLE
-      shell: bash # windows :)
-      run: |
-        mkdir -p "$GITHUB_WORKSPACE"
-        git clone https://github.com/touchHLE/touchHLE "$GITHUB_WORKSPACE"
-        cd "$GITHUB_WORKSPACE"
-        git fetch origin "$GITHUB_REF"
-        git checkout "$GITHUB_SHA" # avoid race condition if branch/tag changes
-    # Apparently the Windows runner already has clang-format? That's nice.
-    - name: Check formatting
-      shell: bash # no command output without this
-      run: dev-scripts/format.sh --check
-    - name: Get Submodules
-      run: git submodule update --init
-    - name: Try to get cached copy of Boost
-      id: cache-boost
-      uses: actions/cache@v3
-      with:
-        path: vendor\boost
-        key: boost_1_81_0
-    - if: ${{ steps.cache-boost.outputs.cache-hit != 'true' }}
-      name: Download Boost
-      run: curl -L -o boost_1_81_0.7z "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
-    - if: ${{ steps.cache-boost.outputs.cache-hit != 'true' }}
-      name: Extract Boost
-      run: 7z -ovendor x boost_1_81_0.7z && ren vendor\boost_1_81_0 boost
-    - name: Try to get cached copy of cmake
-      id: cache-cmake
-      uses: actions/cache@v3
-      with:
-        path: vendor/cmake
-        key: cmake_3_31_6_windows
-    - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-      name: Download Cmake
-      run: curl -L -O "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip"
-    - if: ${{ steps.cache-cmake.outputs.cache-hit != 'true' }}
-      name: Extract Cmake
-      run: 7z -ovendor x "cmake-3.31.6-windows-x86_64.zip" && ren vendor\cmake-3.31.6-windows-x86_64 cmake
-    # This is the earliest point at which we can do linting: clippy will end up
-    # building dynarmic, which needs Boost, but we don't need LLVM until
-    # building tests.
-    - name: Lint
-      shell: bash # no command output without this
-      run: dev-scripts/lint.sh
-      env:
-        CMAKE: ${{ github.workspace }}\vendor\cmake\bin\cmake
-    - name: Try to get cached copy of LLVM
-      id: cache-llvm
-      uses: actions/cache@v3
-      with:
-        path: tests/llvm
-        key: llvm_12_0_1_Windows_x64
-    - if: ${{ steps.cache-llvm.outputs.cache-hit != 'true' }}
-      name: Download LLVM
-      run: curl -L -O "https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.1/LLVM-12.0.1-win64.exe"
-    - if: ${{ steps.cache-llvm.outputs.cache-hit != 'true' }}
-      name: Extract LLVM
-      run: 7z -otests/llvm x LLVM-12.0.1-win64.exe
-    # Windows seems to break the stdout pipe for some reason
-    - name: Get copy of common-3.0-sdk
-      run: cd ${{ github.workspace }}/tests && curl -L --output ${{ runner.temp }}\sdk.tar.gz https://github.com/touchHLE/common-3.0-sdk/releases/latest/download/common-3.0.sdk-windows-x86_64.tar.gz && tar xzvf ${{ runner.temp }}\sdk.tar.gz
-    - name: Test
-      run: cargo test
-      env:
-        CMAKE: ${{ github.workspace }}\vendor\cmake\bin\cmake
-    - name: Build
-      run: cargo build --release
-      env:
-        CMAKE: ${{ github.workspace }}\vendor\cmake\bin\cmake
-    - name: Create bundle
-      shell: bash
-      run: cd dev-scripts && ./make-windows-bundle.sh ../target/release/touchHLE.exe && mv touchHLE_windows_bundle/ ..
-    - uses: actions/upload-artifact@v4
-      with:
-        name: touchHLE_Windows_x86_64
-        path: touchHLE_windows_bundle/
-    - uses: actions/upload-artifact@v4
-      with:
-        name: TestApp_built_on_Windows
-        path: tests/TestApp.app
+          name: touchHLE-Compat-Android-arm64
+          path: touchHLE-Compat-Android-arm64.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: touchHLE-Compat-Android-build-log
+          path: touchHLE-android-build.log
+          if-no-files-found: ignore

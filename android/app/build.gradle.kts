@@ -45,11 +45,9 @@ android {
     }
     defaultConfig {
         val branding = getTouchHLEBranding()
-        applicationId = "org.touchhle.android"
-        if (!branding.isEmpty()) {
-            applicationIdSuffix = branding.lowercase()
-        }
-        resValue("string", "app_name", join("touchHLE", " ", branding))
+        // Separate package for local diagnostic builds; never replace the official app.
+        applicationId = "org.touchhle.android.compatdiag"
+        resValue("string", "app_name", "touchHLE Compat Diagnostic")
         buildConfigField("String", "APP_NAME", "\"${join("touchHLE", " ", branding)}\"")
         manifestPlaceholders["icon"] = join("@drawable/icon", "_", branding.lowercase())
         buildConfigField("int", "APP_ICON", join("R.drawable.icon", "_", branding.lowercase()))

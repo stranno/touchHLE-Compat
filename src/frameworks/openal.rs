@@ -135,6 +135,9 @@ fn alcOpenDevice(env: &mut Environment, devicename: ConstPtr<u8>) -> MutPtr<Gues
     }
 
     let res = unsafe { al::alcOpenDevice(std::ptr::null()) };
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-device", format_args!("opened={}", !res.is_null()));
+    }
     if res.is_null() {
         log_dbg!("alcOpenDevice(NULL) returned NULL");
         return Ptr::null();
@@ -262,6 +265,9 @@ fn alcCreateContext(
             attr_list_ptr,
         )
     };
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-context", format_args!("device={device:?} created={}", res.is_ok()));
+    }
     let Ok(ctx) = res else {
         log_dbg!("alcCreateContext({:?}, (...)) returned NULL", device);
         return Ptr::null();
@@ -447,11 +453,17 @@ fn alGetError(env: &mut Environment) -> i32 {
     // (typically from another thread), so we need to silently be ok with this.
     try_get_context!(env, context, al::AL_NO_ERROR);
     let res = unsafe { context.GetError() };
+    if res != al::AL_NO_ERROR && crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-error", format_args!("error={res:#x}"));
+    }
     log_dbg!("alGetError() => {:#x}", res);
     res
 }
 
 fn alDistanceModel(env: &mut Environment, value: ALenum) {
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-distance-model", format_args!("model={value:#x}"));
+    }
     try_get_context!(env, context);
     unsafe { context.DistanceModel(value) };
 }
@@ -540,6 +552,9 @@ fn alListener3f(
     value3: ALfloat,
 ) {
     try_get_context!(env, context);
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-listener-3f", format_args!("param={param:#x} values={value1},{value2},{value3}"));
+    }
     unsafe { context.Listener3f(param, value1, value2, value3) };
 }
 fn alListeneri(env: &mut Environment, param: ALenum, value: ALint) {
@@ -621,6 +636,9 @@ fn alDeleteSources(env: &mut Environment, n: ALsizei, sources: ConstPtr<ALuint>)
 }
 
 fn alSourcef(env: &mut Environment, source: ALuint, param: ALenum, value: ALfloat) {
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-source-f", format_args!("source={source} param={param:#x} value={value}"));
+    }
     try_get_context!(env, context);
     unsafe { context.Sourcef(source, param, value) };
 }
@@ -639,9 +657,15 @@ fn alSource3f(
     value3: ALfloat,
 ) {
     try_get_context!(env, context);
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-source-3f", format_args!("source={source} param={param:#x} values={value1},{value2},{value3}"));
+    }
     unsafe { context.Source3f(source, param, value1, value2, value3) };
 }
 fn alSourcei(env: &mut Environment, source: ALuint, param: ALenum, value: ALint) {
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-source-i", format_args!("source={source} param={param:#x} value={value}"));
+    }
     try_get_context!(env, context);
     unsafe { context.Sourcei(source, param, value) };
 }
@@ -730,6 +754,10 @@ fn alGetSourceiv(env: &mut Environment, source: ALuint, param: ALenum, values: M
 }
 
 fn alSourcePlay(env: &mut Environment, source: ALuint) {
+    crate::diagnostics::count("al_play");
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("al-play", format_args!("source={source}"));
+    }
     try_get_context!(env, context);
     unsafe { context.SourcePlay(source) };
 }
@@ -854,6 +882,10 @@ fn alBufferData(
     size: ALsizei,
     samplerate: ALsizei,
 ) {
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::count("al_buffers");
+        crate::diagnostics::note("al-buffer", format_args!("buffer={buffer} format={format:#x} size={size} rate={samplerate}"));
+    }
     let size_usize: GuestUSize = size.try_into().unwrap();
     let data_ptr: *const ALvoid = if data.is_null() {
         std::ptr::null()

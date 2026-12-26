@@ -370,6 +370,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UISubviews");
     let subviews: id = msg![env; coder decodeObjectForKey:key_ns_string];
     let subview_count: NSUInteger = msg![env; subviews count];
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("nib-view", format_args!("view={this:?} bounds={bounds} center={center} hidden={hidden} opaque={opaque} subviews={subview_count}"));
+    }
 
     log_dbg!(
         "[(UIView*){:?} initWithCoder:{:?}] => bounds {}, center {}, hidden {}, bg color {:?}, tag {}, opaque {}, multi touch enabled {}, {} subviews",

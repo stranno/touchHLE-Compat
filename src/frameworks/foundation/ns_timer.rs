@@ -208,6 +208,12 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
     }
 
     let overdue_by = now.duration_since(due_by);
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::count("timer_fired");
+        if overdue_by > Duration::from_millis(2) { crate::diagnostics::count("timer_late_2ms"); }
+        if overdue_by >= rust_interval { crate::diagnostics::count("timer_missed_period"); }
+        crate::diagnostics::note("timer-fire", format_args!("timer={timer:?} target={target:?} interval_s={ns_interval} late_ms={:.3} selector={}", overdue_by.as_secs_f64()*1000.0, selector.as_str(&env.mem)));
+    }
 
     // Timer may be released when it's invalidated, so we need to retain it so
     // it's still around to pass to the timer target.

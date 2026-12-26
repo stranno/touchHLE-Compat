@@ -281,6 +281,28 @@ impl Dyld {
             Some(write_return_to_host_routine(mem, Self::SVC_RETURN_TO_HOST));
         self.thread_exit_routine = Some(write_return_to_host_routine(mem, Self::SVC_THREAD_EXIT));
 
+        // Inventory missing imports up front, even if the first one aborts launch.
+        if crate::diagnostics::enabled() {
+            let mut missing = std::collections::BTreeSet::new();
+            for bin in bins {
+                if let Some(stubs) = bin.get_section(SectionType::SymbolStubs) {
+                    if let Some(info) = stubs.dyld_indirect_symbol_info.as_ref() {
+                        for symbol in info.indirect_undef_symbols.iter().flatten() {
+                            if search_host_dylibs(|dylib| dylib.function_exports, symbol).is_none()
+                                && !bins.iter().any(|dylib| dylib.exported_symbols.contains_key(symbol))
+                            {
+                                missing.insert(symbol.as_str());
+                            }
+                        }
+                    }
+                }
+            }
+            log!("COMPAT unresolved lazy symbol inventory: {} (not all imports are executed)", missing.len());
+            for symbol in missing.iter().take(256) {
+                log!("COMPAT unresolved-import {symbol}");
+            }
+        }
+
         // Currently assuming only the app binary contains Objective-C things.
 
         objc.register_bin_selectors(&bins[0], mem);
@@ -652,6 +674,7 @@ impl Dyld {
                 let Some(&(symbol, f)) = f else {
                     panic!("Unexpected SVC #{svc} at {svc_pc:#x}");
                 };
+                crate::diagnostics::host_call(symbol, svc_pc, cpu.regs()[Cpu::LR]);
                 log_dbg!("Call to host function, already linked: {}", symbol);
                 Some(f)
             }
@@ -786,6 +809,7 @@ impl Dyld {
                 stub_function_ptr
             );
 
+            crate::diagnostics::host_call(symbol, svc_pc, cpu.regs()[Cpu::LR]);
             // Return the host function so that we can call it now that we're
             // done.
             return Some(f);
@@ -808,6 +832,9 @@ impl Dyld {
             }
         }
 
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("unimplemented-symbol", format_args!("{symbol} pc={svc_pc:#010x} lr={:#010x}", cpu.regs()[Cpu::LR]));
+        }
         panic!("Call to unimplemented function {symbol}");
     }
 

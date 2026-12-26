@@ -176,6 +176,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let orig_nss: id = msg![env; coder decodeObjectForKey:orig_key];
     let orig = to_rust_string(env, orig_nss);
 
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("nib-class", format_args!("class={name} original={orig}"));
+    }
     let class = env.objc.get_known_class(&name, &mut env.mem);
 
     let object: id = msg![env; class alloc];
@@ -336,6 +339,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 /// depending on the NIB file format).
 /// The unarchiver should later be manually [release]d
 fn load_nib_file(env: &mut Environment, ui_nib: id, path: GuestPathBuf) -> Result<id, ()> {
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("nib-file", format_args!("{}", path.as_str()));
+    }
     let path = ns_string::from_rust_string(env, path.as_str().to_string());
     assert!(msg![env; path isAbsolutePath]);
     let ns_data: id = msg_class![env; NSData dataWithContentsOfFile:path];

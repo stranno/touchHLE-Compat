@@ -27,6 +27,7 @@
 
 #[macro_use]
 mod log;
+mod diagnostics;
 mod abi;
 mod audio;
 mod bundle;
@@ -338,6 +339,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         assert!(parse_result == Ok(true));
     }
 
+    diagnostics::start(options.compat_trace, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Environment::new(bundle, fs, options.clone(), app_args.unwrap_or_default())
     }));
@@ -345,6 +347,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         Ok(ret) => match ret {
             Ok(env) => env,
             Err(e) => {
+                diagnostics::finish("environment initialization error");
                 if options.popup_errors {
                     window::show_error_messagebox(None, e.as_str());
                 }
@@ -352,6 +355,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
             }
         },
         Err(e) => {
+            diagnostics::finish("environment initialization panic");
             if options.popup_errors {
                 let error_string = if let Some(s) = e.downcast_ref::<&str>() {
                     s
@@ -366,5 +370,6 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         }
     };
     env.run();
+    diagnostics::finish("normal exit");
     Ok(())
 }

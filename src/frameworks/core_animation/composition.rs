@@ -120,6 +120,8 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .composition
         .recomposite_next = new_recomposite_next;
 
+    crate::diagnostics::count("composition_draw");
+    let diag_start = crate::diagnostics::time_start();
     let window_layers: Vec<id> = windows
         .into_iter()
         .map(|window| {
@@ -374,6 +376,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
 
     animation_state.update_started_and_finished_animations(env);
 
+    crate::diagnostics::time_end("composition_including_swap", diag_start);
     new_recomposite_next
 }
 

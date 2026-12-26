@@ -233,6 +233,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         (width.round() as u32 * scale_hack, height.round() as u32 * scale_hack)
     };
 
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("renderbuffer-storage", format_args!("context={this:?} drawable={drawable:?} dimensions={width}x{height}"));
+    }
     let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
 
     let renderbuffer = {
@@ -277,6 +280,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             .count_frame(format_args!("EAGLContext {this:?}"));
     }
 
+    crate::diagnostics::frame(true);
     let fullscreen_layer = find_fullscreen_eagl_layer(env);
 
     // Unclear from documentation if this method requires the context to be
@@ -305,6 +309,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     // We're presenting to the opaque CAEAGLLayer that covers the screen.
     // We can use the fast path where we skip composition and present directly.
     if drawable == fullscreen_layer {
+        crate::diagnostics::count("present_direct");
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("present-direct", format_args!("drawable={drawable:?} rb={renderbuffer}"));
+        }
+        let diag_start = crate::diagnostics::time_start();
         log_dbg!(
             "Layer {:?} is the fullscreen layer, presenting renderbuffer {:?} directly (fast path).",
             drawable,
@@ -314,8 +323,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         unsafe {
             present_renderbuffer(env);
         }
+        crate::diagnostics::time_end("direct_present_including_swap", diag_start);
     } else {
         if fullscreen_layer != nil {
+            crate::diagnostics::count("present_skipped_other_layer");
             // If there's a single layer that covers the screen, and this isn't
             // it, there's no point in presenting the output because it won't be
             // seen. Using a noisy log because it's a weird scenario and might
@@ -342,6 +353,11 @@ pub const CLASSES: ClassExports = objc_classes! {
             renderbuffer,
             drawable,
         );
+        crate::diagnostics::count("present_readback");
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("present-readback", format_args!("drawable={drawable:?} rb={renderbuffer} fullscreen={fullscreen_layer:?}"));
+        }
+        let diag_start = crate::diagnostics::time_start();
         let pixels_vec = get_pixels_vec_for_presenting(env, drawable);
         // re-borrow
         let (pixels_vec, width, height) = {
@@ -350,7 +366,11 @@ pub const CLASSES: ClassExports = objc_classes! {
                 read_renderbuffer(gles.as_mut(), pixels_vec)
             }
         };
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("readback-size", format_args!("drawable={drawable:?} dimensions={width}x{height}"));
+        }
         present_pixels(env, drawable, pixels_vec, width, height);
+        crate::diagnostics::time_end("readback_total", diag_start);
     }
 
     if let Some(sleep_for) = sleep_for {
@@ -496,6 +516,9 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
     // state changes we make.
     let old_framebuffer: GLuint = get_int(gles, gles11::FRAMEBUFFER_BINDING_OES) as _;
 
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("readback-fbo", format_args!("bound_fbo={old_framebuffer} renderbuffer={renderbuffer} size={width}x{height}"));
+    }
     // Create a framebuffer we can use to read from the renderbuffer
     let mut src_framebuffer = 0;
     gles.GenFramebuffersOES(1, &mut src_framebuffer);
@@ -516,6 +539,7 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
     pixel_buffer.clear();
     pixel_buffer.reserve_exact(size);
     let before = Instant::now();
+    let diag_start = crate::diagnostics::time_start();
     gles.ReadPixels(
         0,
         0,
@@ -525,6 +549,7 @@ unsafe fn read_renderbuffer(gles: &mut dyn GLES, mut pixel_buffer: Vec<u8>) -> (
         gles11::UNSIGNED_BYTE,
         pixel_buffer.as_mut_ptr() as *mut _,
     );
+    crate::diagnostics::time_end("glReadPixels", diag_start);
     log_dbg!(
         "glReadPixels(0, 0, {}, {}, …) took {:?}",
         width,

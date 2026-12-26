@@ -93,6 +93,9 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
             //       layer (typical example is 90° rotation).
             || !layer_host_obj.affine_transform.is_identity()
         {
+            if crate::diagnostics::enabled() {
+                crate::diagnostics::note("fullscreen-geometry", format_args!("layer={layer:?} bounds={} screen={} anchor={} position={} hidden={} opacity={} identity_transform={}", layer_host_obj.bounds, screen_bounds, layer_host_obj.anchor_point, layer_host_obj.position, layer_host_obj.hidden, layer_host_obj.opacity, layer_host_obj.affine_transform.is_identity()));
+            }
             return nil;
         }
 
@@ -104,11 +107,17 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
     }
 
     if !env.objc.borrow::<CALayerHostObject>(layer).opaque {
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("fullscreen-transparent", format_args!("layer={layer:?}"));
+        }
         return nil;
     }
 
     let ca_eagl_layer_class: Class = msg_class![env; CAEAGLLayer class];
     if !msg![env; layer isKindOfClass:ca_eagl_layer_class] {
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("fullscreen-not-eagl", format_args!("top_layer={layer:?}"));
+        }
         return nil;
     }
 

@@ -253,6 +253,11 @@ Other options:
         argc/argv) rather than processed by touchHLE. This option can't be used
         via touchHLE_options.txt or touchHLE_default_options.txt.
 
+    --compat-trace / --no-compat-trace
+        Enable or disable bounded compatibility diagnostics in touchHLE_log.txt.
+        Records frame cadence, host calls, recent Objective-C/object history,
+        timer/input/audio and graphics route diagnostics. Adds profiling overhead.
+
     --print-fps
         Logs the current framerate (FPS) to the console once per second.
 

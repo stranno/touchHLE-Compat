@@ -32,6 +32,12 @@ fn CFRunLoopRunInMode(
     seconds: CFTimeInterval,
     _return_something: bool,
 ) -> i32 {
+    let diag_start = crate::diagnostics::time_start();
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("cf-runloop", format_args!("requested_seconds={seconds} return_after_source={_return_something}"));
+        crate::diagnostics::count("cf_runloop_calls");
+        crate::diagnostics::cf_request(seconds);
+    }
     let default_mode = ns_string::get_static_str(env, kCFRunLoopDefaultMode);
     let common_modes = ns_string::get_static_str(env, kCFRunLoopCommonModes);
     // TODO: handle other modes
@@ -46,6 +52,13 @@ fn CFRunLoopRunInMode(
         let limit_date: id = msg_class![env; NSDate dateWithTimeIntervalSinceNow:seconds];
         () = msg![env; current_run_loop runUntilDate:limit_date];
     }
+    if let Some(start) = diag_start {
+        let elapsed = start.elapsed().as_secs_f64();
+        if elapsed > seconds.max(0.0) + 0.002 {
+            crate::diagnostics::count("cf_runloop_over_2ms");
+        }
+    }
+    crate::diagnostics::time_end("cf_runloop_elapsed", diag_start);
     1 // kCFRunLoopRunFinished
 }
 

@@ -1,0 +1,244 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+//! Opt-in, bounded compatibility tracing. No guest state changes or extra GL/AL
+//! queries. Host scopes are elapsed wall time and may overlap (or yield).
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::fmt::{Arguments, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+const HISTORY: usize = 160;
+const WINDOW: Duration = Duration::from_secs(3);
+const MAX_FRAME_SAMPLES: usize = 4096;
+
+#[derive(Default)]
+struct Ring(VecDeque<String>);
+impl Ring {
+    fn push(&mut self, args: Arguments<'_>) {
+        let mut line = if self.0.len() == HISTORY {
+            self.0.pop_front().unwrap_or_default()
+        } else {
+            String::with_capacity(128)
+        };
+        line.clear();
+        let _ = line.write_fmt(args);
+        if line.len() > 512 {
+            let mut end = 512;
+            while !line.is_char_boundary(end) { end -= 1; }
+            line.truncate(end);
+        }
+        self.0.push_back(line);
+    }
+}
+
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    frames: u64,
+    samples: Vec<f64>,
+    over33: u64,
+    over50: u64,
+}
+impl Cadence {
+    fn frame(&mut self, now: Instant) {
+        self.frames += 1;
+        if let Some(last) = self.last.replace(now) {
+            let ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
+            if ms > 33.333 { self.over33 += 1; }
+            if ms > 50.0 { self.over50 += 1; }
+            if self.samples.len() < MAX_FRAME_SAMPLES {
+                self.samples.push(ms);
+            }
+        }
+    }
+    fn report(&mut self, name: &str, seconds: f64) {
+        self.samples.sort_unstable_by(f64::total_cmp);
+        let percentile = |p: f64| {
+            let idx = (self.samples.len() as f64 * p).ceil() as usize;
+            self.samples.get(idx.saturating_sub(1)).copied().unwrap_or(0.0)
+        };
+        log!("COMPAT cadence={name} frames={} fps={:.2} samples={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} over_33ms={} over_50ms={}", self.frames, self.frames as f64 / seconds.max(0.001), self.samples.len(), percentile(0.50), percentile(0.95), percentile(0.99), self.over33, self.over50);
+        self.frames = 0;
+        self.samples.clear();
+        self.over33 = 0;
+        self.over50 = 0;
+    }
+}
+
+struct Trace {
+    interval: Instant,
+    previous_process_cpu: Option<f64>,
+    calls: HashMap<&'static str, u64>,
+    counts: HashMap<&'static str, u64>,
+    times: HashMap<&'static str, (u64, Duration)>,
+    notes: HashMap<&'static str, usize>,
+    cf_requested_ms: f64,
+    recent: Ring,
+    lifetime: Ring,
+    guest: Cadence,
+    swap: Cadence,
+}
+impl Trace {
+    fn new() -> Self {
+        Self {
+            interval: Instant::now(), previous_process_cpu: process_cpu(),
+            calls: HashMap::new(), counts: HashMap::new(), times: HashMap::new(),
+            notes: HashMap::new(), cf_requested_ms: 0.0, recent: Ring::default(), lifetime: Ring::default(),
+            guest: Cadence::default(), swap: Cadence::default(),
+        }
+    }
+}
+thread_local! {
+    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+}
+
+#[inline]
+pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
+
+fn with_trace(f: impl FnOnce(&mut Trace)) {
+    if enabled() {
+        // Never fail a guest operation because tracing was re-entered.
+        let _ = TRACE.try_with(|cell| {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                if let Some(trace) = state.as_mut() { f(trace); }
+            }
+        });
+    }
+}
+
+pub fn start(active: bool, config: Arguments<'_>) {
+    ENABLED.store(active, Ordering::Relaxed);
+    TRACE.with(|state| *state.borrow_mut() = active.then(Trace::new));
+    if active { log!("COMPAT start {config}"); }
+}
+
+pub fn event(args: Arguments<'_>) { with_trace(|t| t.recent.push(args)); }
+pub fn object(args: Arguments<'_>) { with_trace(|t| t.lifetime.push(args)); }
+
+/// First occurrences are also printed, so the log remains useful on hangs.
+pub fn note(key: &'static str, args: Arguments<'_>) {
+    with_trace(|t| {
+        t.recent.push(args);
+        let count = t.notes.entry(key).or_default();
+        if *count < 24 {
+            log!("COMPAT {key}: {args}");
+            *count += 1;
+        }
+    });
+}
+
+pub fn host_call(symbol: &'static str, pc: u32, lr: u32) {
+    with_trace(|t| {
+        *t.calls.entry(symbol).or_default() += 1;
+        t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}"));
+    });
+}
+
+pub fn count(key: &'static str) { with_trace(|t| *t.counts.entry(key).or_default() += 1); }
+pub fn cf_request(seconds: f64) {
+    if seconds.is_finite() && seconds >= 0.0 {
+        with_trace(|t| t.cf_requested_ms += seconds * 1000.0);
+    }
+}
+
+#[inline]
+pub fn time_start() -> Option<Instant> { enabled().then(Instant::now) }
+pub fn time_end(key: &'static str, start: Option<Instant>) {
+    if let Some(start) = start {
+        let duration = start.elapsed();
+        with_trace(|t| {
+            let value = t.times.entry(key).or_default();
+            value.0 += 1;
+            value.1 += duration;
+        });
+    }
+}
+
+pub fn frame(guest: bool) {
+    with_trace(|t| {
+        let now = Instant::now();
+        if guest { t.guest.frame(now); } else { t.swap.frame(now); }
+    });
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn process_cpu() -> Option<f64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 { return None; }
+    let usage = unsafe { usage.assume_init() };
+    let seconds = |value: libc::timeval| value.tv_sec as f64 + value.tv_usec as f64 / 1e6;
+    Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+}
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn process_cpu() -> Option<f64> { None }
+
+fn report(t: &mut Trace, force: bool) {
+    let now = Instant::now();
+    let duration = now.saturating_duration_since(t.interval);
+    if !force && duration < WINDOW { return; }
+    let seconds = duration.as_secs_f64();
+    let cpu_now = process_cpu();
+    let cpu = match (cpu_now, t.previous_process_cpu) {
+        (Some(now), Some(previous)) if seconds > 0.0 => format!("{:.1}", (now - previous).max(0.0) / seconds * 100.0),
+        _ => "N/A".to_owned(),
+    };
+    log!("COMPAT interval_ms={:.3} cpu_one_core_percent={cpu}", seconds * 1000.0);
+    t.guest.report("guest_submit", seconds);
+    t.swap.report("host_swap", seconds);
+    let mut counters: Vec<_> = t.counts.drain().collect();
+    counters.sort_unstable_by_key(|(name, _)| *name);
+    log!("COMPAT counts {counters:?} cf_requested_ms={:.3}", t.cf_requested_ms);
+    t.cf_requested_ms = 0.0;
+    let mut times: Vec<_> = t.times.drain().collect();
+    times.sort_unstable_by_key(|(name, _)| *name);
+    let mut time_line = String::new();
+    for (name, (n, duration)) in times {
+        let _ = write!(time_line, " {name}={:.3}ms/{n}", duration.as_secs_f64() * 1000.0);
+    }
+    log!("COMPAT elapsed_scopes (not exclusive):{time_line}");
+    let mut calls: Vec<_> = t.calls.drain().collect();
+    calls.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    calls.truncate(20);
+    log!("COMPAT top_host_calls {calls:?}");
+    t.interval = now;
+    t.previous_process_cpu = cpu_now;
+}
+
+pub fn tick() { with_trace(|t| report(t, false)); }
+pub fn finish(reason: &str) {
+    with_trace(|t| {
+        report(t, true);
+        log!("COMPAT history reason={reason} entries={}", t.recent.0.len());
+        for entry in &t.recent.0 { log!("COMPAT recent {entry}"); }
+        log!("COMPAT object history entries={}", t.lifetime.0.len());
+        for entry in &t.lifetime.0 { log!("COMPAT object {entry}"); }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_keeps_latest_entries() {
+        let mut ring = Ring::default();
+        for i in 0..HISTORY + 6 { ring.push(format_args!("{i}")); }
+        assert_eq!(ring.0.len(), HISTORY);
+        assert_eq!(ring.0.front().unwrap(), "6");
+        assert_eq!(ring.0.back().unwrap(), &(HISTORY + 5).to_string());
+    }
+    #[test]
+    fn frame_thresholds() {
+        let mut cadence = Cadence::default();
+        let now = Instant::now();
+        cadence.frame(now);
+        cadence.frame(now + Duration::from_millis(16));
+        cadence.frame(now + Duration::from_millis(60));
+        cadence.frame(now + Duration::from_millis(120));
+        assert_eq!((cadence.frames, cadence.over33, cadence.over50), (4, 2, 1));
+    }
+}

@@ -182,6 +182,10 @@ fn objc_msgSend_inner(
         selector.as_str(&env.mem),
         receiver
     );
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::count("objc_messages");
+        crate::diagnostics::event(format_args!("objc tid={} receiver={receiver:?} selector={selector:?}", env.current_thread));
+    }
     let message_type_info = env.objc.message_type_info.take();
 
     if receiver == nil {
@@ -245,6 +249,9 @@ fn objc_msgSend_inner(
 
             if let Some(imp) = methods.get(&selector) {
                 log_dbg!("Found method on: {}", name);
+                if crate::diagnostics::enabled() {
+                    crate::diagnostics::event(format_args!("objc [{name} {}] receiver={receiver:?}", selector.as_str(&env.mem)));
+                }
                 match imp {
                     IMP::Host(host_imp) => {
                         // TODO: do type checks when calling GuestIMPs too.

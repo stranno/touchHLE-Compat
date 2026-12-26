@@ -99,6 +99,9 @@ pub fn AudioFileOpenURL(
     }
 
     let path = to_rust_path(env, in_file_ref);
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("audio-file", format_args!("path={path:?} hint={in_file_type_hint:#x}"));
+    }
     let audio_file = match audio::AudioFile::open_for_reading(path, &env.fs) {
         Ok(audio_file) => audio_file,
         Err(error) => {
