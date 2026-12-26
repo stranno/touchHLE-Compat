@@ -244,5 +244,5 @@ com.ea.nfshp.inc: --force-composition
 com.ea.nfshp.ipad.bv: --force-composition
 com.ea.nfshp.ipad.inc: --force-composition
 
-# Local diagnostic profile: no compatibility or rendering overrides.
-com.nny.snowcraftgame: --compat-trace
+# Local diagnostic profile: disable problematic spatial attenuation only.
+com.nny.snowcraftgame: --compat-trace --legacy-2d-audio

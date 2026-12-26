@@ -97,6 +97,9 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           rustup target add aarch64-linux-android
+      - name: Test legacy audio conversions on host
+        shell: bash
+        run: bash dev-scripts/test-gsm-wav.sh
       - uses: Swatinem/rust-cache@v2
         with:
           key: compat-android-arm64-release
@@ -193,7 +196,7 @@ jobs:
           python3 - <<'PY'
           from zipfile import ZipFile
           with ZipFile('touchHLE-Compat-Android-arm64.apk') as apk:
-              for name in ('lib/arm64-v8a/libtouchHLE.so', 'lib/arm64-v8a/libSDL2.so', 'assets/touchHLE_default_options.txt'):
+              for name in ('lib/arm64-v8a/libtouchHLE.so', 'lib/arm64-v8a/libSDL2.so', 'assets/touchHLE_default_options.txt', 'assets/LICENSE.libgsm.txt'):
                   assert name in apk.namelist(), name
               assert b'com.nny.snowcraftgame: --compat-trace' in apk.read('assets/touchHLE_default_options.txt')
           PY

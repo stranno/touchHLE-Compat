@@ -464,6 +464,7 @@ fn alDistanceModel(env: &mut Environment, value: ALenum) {
     if crate::diagnostics::enabled() {
         crate::diagnostics::note("al-distance-model", format_args!("model={value:#x}"));
     }
+    let value = if env.options.legacy_2d_audio { 0 } else { value };
     try_get_context!(env, context);
     unsafe { context.DistanceModel(value) };
 }
@@ -753,12 +754,33 @@ fn alGetSourceiv(env: &mut Environment, source: ALuint, param: ALenum, values: M
     unsafe { context.GetSourceiv(source, param, values) };
 }
 
+// Optional legacy-app compatibility. Preserve source/listener gain and
+// pitch, but bypass distance and directional attenuation at playback.
+fn force_audio_2d(context: &OpenAL<'_>, source: ALuint) {
+    const AL_SOURCE_RELATIVE: ALenum = 0x0202;
+    const AL_POSITION: ALenum = 0x1004;
+    const AL_DIRECTION: ALenum = 0x1005;
+    const AL_VELOCITY: ALenum = 0x1006;
+    const AL_ROLLOFF_FACTOR: ALenum = 0x1021;
+    unsafe {
+        context.DistanceModel(0); // AL_NONE
+        context.Sourcei(source, AL_SOURCE_RELATIVE, 1);
+        context.Source3f(source, AL_POSITION, 0.0, 0.0, 0.0);
+        context.Source3f(source, AL_VELOCITY, 0.0, 0.0, 0.0);
+        context.Source3f(source, AL_DIRECTION, 0.0, 0.0, 0.0);
+        context.Sourcef(source, AL_ROLLOFF_FACTOR, 0.0);
+    }
+    log_once!("OpenAL compatibility: non-spatial playback");
+}
+
 fn alSourcePlay(env: &mut Environment, source: ALuint) {
     crate::diagnostics::count("al_play");
     if crate::diagnostics::enabled() {
         crate::diagnostics::note("al-play", format_args!("source={source}"));
     }
+    let non_spatial = env.options.legacy_2d_audio;
     try_get_context!(env, context);
+    if non_spatial { force_audio_2d(&context, source); }
     unsafe { context.SourcePlay(source) };
 }
 fn alSourcePause(env: &mut Environment, source: ALuint) {
@@ -775,9 +797,15 @@ fn alSourceRewind(env: &mut Environment, source: ALuint) {
 }
 
 fn alSourcePlayv(env: &mut Environment, nsources: ALsizei, sources: ConstPtr<ALuint>) {
+    let non_spatial = env.options.legacy_2d_audio;
     let nsources_usize: GuestUSize = nsources.try_into().unwrap();
     let sources = env.mem.ptr_at(sources, nsources_usize);
     try_get_context!(env, context);
+    if non_spatial {
+        for i in 0..nsources_usize {
+            force_audio_2d(&context, unsafe { *sources.add(i as usize) });
+        }
+    }
     unsafe { context.SourcePlayv(nsources, sources) };
 }
 fn alSourcePausev(env: &mut Environment, nsources: ALsizei, sources: ConstPtr<ALuint>) {

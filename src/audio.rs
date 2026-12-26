@@ -13,6 +13,8 @@
 //! - [Apple Core Audio Format Specification 1.0](https://developer.apple.com/library/archive/documentation/MusicAudio/Reference/CAFSpec/CAF_intro/CAF_intro.html)
 
 mod ima4;
+mod gsm_wav;
+pub(crate) mod pcm_conversion;
 pub mod openal;
 mod symphonia_formats;
 
@@ -89,6 +91,8 @@ impl AudioFile {
         // are immediately decoding the entire file to PCM and acting as if
         // it's a PCM file, simply because because this is easier. Full MP3
         // support would require a lot of changes in Audio Toolbox.
+        } else if let Ok(pcm) = gsm_wav::decode(&bytes) {
+            Ok(AudioFile(AudioFileInner::Symphonia(pcm)))
         } else if let Ok(pcm) = symphonia_formats::decode_symphonia_to_pcm(Cursor::new(bytes)) {
             Ok(AudioFile(AudioFileInner::Symphonia(pcm)))
         } else {

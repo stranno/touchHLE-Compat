@@ -1,0 +1,6 @@
+Decoder-only subset of libgsm 1.0.16 by Jutta Degener and Carsten Bormann.
+Source: https://github.com/timothytylee/libgsm/tree/98f1708fb5e06a0dfebd58a3b40d610823db9715
+Original license: see COPYRIGHT in this directory.
+
+Local changes: fixed-width 32-bit longword/ulongword for LLP64 and LP64,
+normalized whitespace, decoder-only build with WAV49 enabled.

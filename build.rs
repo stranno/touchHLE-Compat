@@ -12,6 +12,27 @@ fn rerun_if_changed(path: &Path) {
 }
 
 pub fn main() {
+    // Decoder-only libgsm, statically linked on every host including Android.
+    // WAV49 enables the Microsoft GSM-in-WAV two-frame packing.
+    let gsm_root = Path::new("vendor/libgsm");
+    rerun_if_changed(gsm_root);
+    let mut gsm = cc::Build::new();
+    gsm.include(gsm_root.join("inc"))
+        .define("WAV49", None)
+        .define("SASR", None)
+        .define("NeedFunctionPrototypes", "1")
+        .define("NDEBUG", None)
+        .flag_if_supported("-fwrapv")
+        .warnings(false);
+    for file in [
+        "add.c", "decode.c", "gsm_create.c", "gsm_decode.c",
+        "gsm_destroy.c", "gsm_option.c", "long_term.c", "rpe.c",
+        "short_term.c", "table.c",
+    ] {
+        gsm.file(gsm_root.join("src").join(file));
+    }
+    gsm.compile("touchhle_gsm");
+
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 

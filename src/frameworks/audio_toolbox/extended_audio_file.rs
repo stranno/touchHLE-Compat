@@ -5,21 +5,20 @@
  */
 //! `ExtendedAudioFile.h` (Extended Audio File Services)
 //!
-//! Currently implemented as a dummy wrapper around Audio File Services.
-
-// TODO: Audio format conversion
+//! Wraps Audio File Services with support for identical PCM formats and
+//! unsigned 8-bit to signed 16-bit PCM conversion.
 
 use super::audio_file::{
     kAudioFileBadPropertySizeError, kAudioFilePropertyDataFormat, kAudioFileReadPermission,
     property_size, AudioFileClose, AudioFileGetProperty, AudioFileID, AudioFileOpenURL,
-    AudioFileReadBytes,
 };
 use super::audio_queue::is_supported_audio_format;
 use super::audio_unit::AudioBufferList;
 use crate::dyld::{export_c_func, FunctionExports};
-use crate::frameworks::carbon_core::{eofErr, OSStatus};
+use crate::frameworks::carbon_core::OSStatus;
 use crate::frameworks::core_audio_types::{
-    debug_fourcc, fourcc, kAudioFormatLinearPCM, AudioStreamBasicDescription,
+    debug_fourcc, fourcc, kAudioFormatLinearPCM, kAudioFormatFlagIsPacked,
+    kAudioFormatFlagIsSignedInteger, AudioStreamBasicDescription,
 };
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
 use crate::frameworks::foundation::ns_url::to_rust_path;
@@ -39,7 +38,9 @@ impl State {
 
 pub struct ExtAudioFileHostObject {
     guest_audio_file: AudioFileID,
+    file_data_format: AudioStreamBasicDescription,
     client_data_format: Option<AudioStreamBasicDescription>,
+    expand_u8: bool,
     current_bytes_read: i64,
 }
 
@@ -55,6 +56,29 @@ type ExtAudioFileRef = MutPtr<OpaqueExtAudioFile>;
 type ExtAudioFilePropertyID = u32;
 const kExtAudioFileProperty_FileDataFormat: ExtAudioFilePropertyID = fourcc(b"ffmt");
 const kExtAudioFileProperty_ClientDataFormat: ExtAudioFilePropertyID = fourcc(b"cfmt");
+const INVALID_FORMAT: OSStatus = fourcc(b"fmt?") as OSStatus;
+const READ_ERROR: OSStatus = fourcc(b"wht?") as OSStatus;
+
+/// Only packed unsigned 8-bit to signed little-endian 16-bit PCM at the
+/// same sample rate and channel count is supported by this conversion.
+fn can_expand_u8(file: AudioStreamBasicDescription, client: AudioStreamBasicDescription) -> bool {
+    if file.format_id != kAudioFormatLinearPCM
+        || file.format_flags != kAudioFormatFlagIsPacked
+        || file.bits_per_channel != 8
+        || file.frames_per_packet != 1
+        || !matches!(file.channels_per_frame, 1 | 2)
+        || file.bytes_per_frame != file.channels_per_frame
+        || file.bytes_per_packet != file.bytes_per_frame
+    {
+        return false;
+    }
+    let mut expected = file;
+    expected.format_flags |= kAudioFormatFlagIsSignedInteger;
+    expected.bits_per_channel = 16;
+    expected.bytes_per_frame *= 2;
+    expected.bytes_per_packet *= 2;
+    expected == client
+}
 
 fn ExtAudioFileOpenURL(
     env: &mut Environment,
@@ -73,9 +97,8 @@ fn ExtAudioFileOpenURL(
 
     let audio_file_ptr: MutPtr<AudioFileID> = env.mem.alloc(guest_size_of::<AudioFileID>()).cast();
     let res = AudioFileOpenURL(env, in_url, kAudioFileReadPermission, 0, audio_file_ptr);
-    let guest_audio_file = env.mem.read(audio_file_ptr);
-    env.mem.free(audio_file_ptr.cast());
     if res != 0 {
+        env.mem.free(audio_file_ptr.cast());
         log!(
             "ExtAudioFileOpenURL({:?} '{:?}', {:?}) failed, error: {:?}",
             in_url,
@@ -86,9 +109,17 @@ fn ExtAudioFileOpenURL(
         return res;
     }
 
+    let guest_audio_file = env.mem.read(audio_file_ptr);
+    env.mem.free(audio_file_ptr.cast());
+    let file_data_format = AudioStreamBasicDescription::from_audio_description(
+        super::audio_file::State::get(&mut env.framework_state)
+            .audio_files[&guest_audio_file].audio_file.audio_description(),
+    );
     let host_object = ExtAudioFileHostObject {
         guest_audio_file,
+        file_data_format,
         client_data_format: None,
+        expand_u8: false,
         current_bytes_read: 0,
     };
 
@@ -160,39 +191,30 @@ fn ExtAudioFileSetProperty(
     let audio_desc_ptr: ConstPtr<AudioStreamBasicDescription> = in_property_data.cast();
     let client_audio_desc = env.mem.read(audio_desc_ptr);
     log_dbg!("ExtAudioFileSetProperty {:?}", client_audio_desc);
-    let format_id = client_audio_desc.format_id;
-    assert_eq!(format_id, kAudioFormatLinearPCM);
-    assert!(is_supported_audio_format(&client_audio_desc));
+    if client_audio_desc.format_id != kAudioFormatLinearPCM
+        || !is_supported_audio_format(&client_audio_desc)
+    {
+        return INVALID_FORMAT;
+    }
 
-    let host_object = env
-        .framework_state
-        .audio_toolbox
-        .extended_audio_file
+    let host_object = State::get(&mut env.framework_state)
         .extended_audio_files
         .get_mut(&in_ext_audio_file)
         .unwrap();
-    assert!(host_object.client_data_format.is_none());
+    let file = host_object.file_data_format;
+    let expand_u8 = can_expand_u8(file, client_audio_desc);
+    if file != client_audio_desc && !expand_u8 {
+        log!("Unsupported ExtAudioFile conversion: {:?} -> {:?}", file, client_audio_desc);
+        return INVALID_FORMAT;
+    }
     host_object.client_data_format = Some(client_audio_desc);
-
-    let host_object = env
-        .framework_state
-        .audio_toolbox
-        .extended_audio_file
-        .extended_audio_files
-        .get(&in_ext_audio_file)
-        .unwrap();
-    let other_host_object = env
-        .framework_state
-        .audio_toolbox
-        .audio_file
-        .audio_files
-        .get(&host_object.guest_audio_file)
-        .unwrap();
-    let audio_desc = AudioStreamBasicDescription::from_audio_description(
-        other_host_object.audio_file.audio_description(),
-    );
-    // TODO: support audio format conversions
-    assert_eq!(audio_desc, client_audio_desc);
+    host_object.expand_u8 = expand_u8;
+    if expand_u8 {
+        log_dbg!("ExtAudioFile: expanding unsigned PCM8 to signed PCM16");
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("audio-conversion", format_args!("PCM_U8 -> PCM_S16LE; same rate/channels"));
+        }
+    }
 
     0 // success
 }
@@ -217,52 +239,53 @@ fn ExtAudioFileRead(
         .get(&in_ext_audio_file)
         .unwrap();
 
-    audio_buffer_list.buffers[0].number_channels =
-        host_object.client_data_format.unwrap().channels_per_frame;
+    let client = host_object.client_data_format.unwrap_or(host_object.file_data_format);
+    let source_bytes_per_frame = host_object.file_data_format.bytes_per_frame;
+    let client_bytes_per_frame = client.bytes_per_frame;
+    let expand_u8 = host_object.expand_u8;
+    let file_id = host_object.guest_audio_file;
+    let offset = host_object.current_bytes_read as u64;
+    audio_buffer_list.buffers[0].number_channels = client.channels_per_frame;
+    let capacity = audio_buffer_list.buffers[0].data_byte_size;
+    let destination = audio_buffer_list.buffers[0].data;
 
-    let number_frames = env.mem.read(io_number_frames);
-    let bytes_per_frame = host_object.client_data_format.unwrap().bytes_per_frame;
-    let number_of_bytes = number_frames.checked_mul(bytes_per_frame).unwrap();
-    let number_of_bytes_ptr = env.mem.alloc_and_write(number_of_bytes);
-    let res = AudioFileReadBytes(
-        env,
-        host_object.guest_audio_file,
-        false,
-        host_object.current_bytes_read,
-        number_of_bytes_ptr,
-        audio_buffer_list.buffers[0].data,
-    );
-    let number_of_bytes_read = env.mem.read(number_of_bytes_ptr);
-    env.mem.free(number_of_bytes_ptr.cast());
-    if res != 0 {
-        if res == eofErr {
-            env.mem.write(io_number_frames, 0);
-            return 0;
-        }
-        log!(
-            "ExtAudioFileRead({:?}, {:?}, {:?}) failed, error: {:?}",
-            in_ext_audio_file,
-            io_number_frames,
-            io_data,
-            res
-        );
-        return res;
+    if source_bytes_per_frame == 0 || client_bytes_per_frame == 0 {
+        return INVALID_FORMAT;
     }
-    env.mem.write(
-        io_number_frames,
-        number_of_bytes_read.checked_div(bytes_per_frame).unwrap(),
-    );
-    audio_buffer_list.buffers[0].data_byte_size = number_of_bytes_read;
+    // Never exceed the caller's buffer capacity; read only complete frames.
+    let requested = env.mem.read(io_number_frames).min(capacity / client_bytes_per_frame);
+    let audio_file = &mut super::audio_file::State::get(&mut env.framework_state)
+        .audio_files.get_mut(&file_id).unwrap().audio_file;
+    let available = audio_file.byte_count().saturating_sub(offset) / u64::from(source_bytes_per_frame);
+    let frames = u64::from(requested).min(available) as u32;
+    let source_bytes = frames * source_bytes_per_frame;
+    let client_bytes = frames * client_bytes_per_frame;
 
-    let host_object = env
-        .framework_state
-        .audio_toolbox
-        .extended_audio_file
-        .extended_audio_files
-        .get_mut(&in_ext_audio_file)
-        .unwrap();
-    host_object.current_bytes_read += number_of_bytes_read as i64;
+    let read_frames = if frames == 0 {
+        0
+    } else {
+        // For widening conversions the input fits in the front half of the
+        // destination. Expand backwards so unread source bytes are preserved.
+        let output = env.mem.bytes_at_mut(destination.cast(), client_bytes);
+        let got = match audio_file.read_bytes(offset, &mut output[..source_bytes as usize]) {
+            Ok(got) => got,
+            Err(()) => return READ_ERROR,
+        };
+        let complete_frames = got / source_bytes_per_frame as usize;
+        if expand_u8 {
+            crate::audio::pcm_conversion::expand_u8_to_s16le(
+                output, complete_frames * source_bytes_per_frame as usize,
+            );
+        }
+        complete_frames as u32
+    };
+    env.mem.write(io_number_frames, read_frames);
+    audio_buffer_list.buffers[0].data_byte_size = read_frames * client_bytes_per_frame;
 
+    let host_object = State::get(&mut env.framework_state)
+        .extended_audio_files.get_mut(&in_ext_audio_file).unwrap();
+    // Offset is measured in file bytes, not in the expanded client bytes.
+    host_object.current_bytes_read += i64::from(read_frames * source_bytes_per_frame);
     env.mem.write(io_data, audio_buffer_list);
 
     0 // success

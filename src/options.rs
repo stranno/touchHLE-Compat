@@ -55,6 +55,7 @@ pub struct Options {
     pub headless: bool,
     pub print_fps: bool,
     pub compat_trace: bool,
+    pub legacy_2d_audio: bool,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
     pub network_access: bool,
@@ -89,6 +90,7 @@ impl Default for Options {
             headless: false,
             print_fps: false,
             compat_trace: false,
+            legacy_2d_audio: false,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
             network_access: false,
@@ -233,6 +235,10 @@ impl Options {
             self.compat_trace = true;
         } else if arg == "--no-compat-trace" {
             self.compat_trace = false;
+        } else if arg == "--legacy-2d-audio" {
+            self.legacy_2d_audio = true;
+        } else if arg == "--no-legacy-2d-audio" {
+            self.legacy_2d_audio = false;
         } else if arg == "--print-fps" {
             self.print_fps = true;
         } else if let Some(value) = arg.strip_prefix("--fps-limit=") {

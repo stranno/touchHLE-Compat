@@ -258,6 +258,10 @@ Other options:
         Records frame cadence, host calls, recent Objective-C/object history,
         timer/input/audio and graphics route diagnostics. Adds profiling overhead.
 
+    --legacy-2d-audio / --no-legacy-2d-audio
+        Bypass OpenAL spatial attenuation for legacy apps with inaudible
+        effects. Preserves guest gain and pitch. Disabled by default.
+
     --print-fps
         Logs the current framerate (FPS) to the console once per second.
 
