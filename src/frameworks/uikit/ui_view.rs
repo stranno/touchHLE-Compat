@@ -20,6 +20,9 @@ pub mod ui_window;
 
 use core::panic;
 
+use crate::abi::{CallFromHost, GuestFunction};
+use crate::libc::blocks::{_Block_copy, _Block_release};
+
 use super::ui_graphics::{UIGraphicsPopContext, UIGraphicsPushContext};
 use crate::frameworks::core_animation::ca_animation::{
     kCAFillModeBackwards, CAMediaTimingFillMode,
@@ -118,6 +121,17 @@ struct UIViewAnimationDelegateHostObject {
     finished_animation_count: u32,
 }
 impl HostObject for UIViewAnimationDelegateHostObject {}
+
+struct UIViewBlockCompletionHostObject {
+    block: ConstVoidPtr,
+}
+impl HostObject for UIViewBlockCompletionHostObject {}
+
+fn invoke_animation_block(env: &mut Environment, block: ConstVoidPtr) {
+    let invoke: u32 = env.mem.read(block.cast::<u32>() + 3);
+    let function = GuestFunction::from_addr_with_thumb_bit(invoke);
+    let (): () = function.call_from_host(env, (block,));
+}
 
 pub fn set_view_controller(env: &mut Environment, view: id, controller: id) {
     let host_obj = env.objc.borrow_mut::<UIViewHostObject>(view);
@@ -312,6 +326,45 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg_class![env; CATransaction commit];
 
     env.framework_state.uikit.ui_view.animation_block_count -= 1;
+}
+
+// iOS 4 block-based animation entry points. Reuse the existing animation
+// transaction rather than executing the property changes without animation.
++ (())animateWithDuration:(NSTimeInterval)duration
+                animations:(ConstVoidPtr)animations {
+    () = msg![env; this animateWithDuration:duration
+                               animations:animations
+                               completion:(ConstVoidPtr::null())];
+}
+
++ (())animateWithDuration:(NSTimeInterval)duration
+                animations:(ConstVoidPtr)animations
+                completion:(ConstVoidPtr)completion {
+    let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("view-animation", format_args!("duration={duration} completion={}", !completion.is_null()));
+    }
+    // A completion can capture stack variables; copy before returning to guest.
+    let completion = _Block_copy(env, completion);
+    if !animations.is_null() {
+        if duration > 0.0 {
+            () = msg![env; this beginAnimations:nil context:(ConstVoidPtr::null())];
+            () = msg![env; this setAnimationDuration:duration];
+            invoke_animation_block(env, animations);
+            () = msg![env; this commitAnimations];
+        } else {
+            invoke_animation_block(env, animations);
+        }
+    }
+    if !completion.is_null() {
+        let class = env.objc.get_known_class("_touchHLE_UIView_BlockCompletion", &mut env.mem);
+        let target = env.objc.alloc_object(class,
+            Box::new(UIViewBlockCompletionHostObject { block: completion }), &mut env.mem);
+        let selector = env.objc.lookup_selector("fire:").unwrap();
+        let _: id = msg_class![env; NSTimer scheduledTimerWithTimeInterval:duration
+                                  target:target selector:selector userInfo:nil repeats:false];
+        release(env, target);
+    }
 }
 
 // TODO: accessors etc
@@ -915,6 +968,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (CGFloat)contentScaleFactor {
     1.0 // TODO
+}
+
+@end
+
+@implementation _touchHLE_UIView_BlockCompletion: NSObject
+
+- (())fire:(id)_timer {
+    let block = std::mem::replace(
+        &mut env.objc.borrow_mut::<UIViewBlockCompletionHostObject>(this).block,
+        ConstVoidPtr::null());
+    if !block.is_null() {
+        if crate::diagnostics::enabled() {
+            crate::diagnostics::note("view-animation-completion", format_args!("timer fired"));
+        }
+        let invoke: u32 = env.mem.read(block.cast::<u32>() + 3);
+        let function = GuestFunction::from_addr_with_thumb_bit(invoke);
+        let (): () = function.call_from_host(env, (block, true));
+        _Block_release(env, block);
+    }
+}
+
+- (())dealloc {
+    let block = env.objc.borrow::<UIViewBlockCompletionHostObject>(this).block;
+    _Block_release(env, block);
+    env.objc.dealloc_object(this, &mut env.mem);
 }
 
 @end

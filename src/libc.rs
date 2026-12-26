@@ -12,6 +12,7 @@
 mod generic_char;
 
 pub mod arpa;
+pub mod blocks;
 pub mod clocale;
 pub mod crypto;
 pub mod ctype;
@@ -53,6 +54,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     constant_exports: &[ctype::CONSTANTS, stdio::CONSTANTS, mach::init::CONSTANTS],
     function_exports: &[
         arpa::inet::FUNCTIONS,
+        blocks::FUNCTIONS,
         clocale::FUNCTIONS,
         ctype::FUNCTIONS,
         cxxabi::FUNCTIONS,

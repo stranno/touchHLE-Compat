@@ -232,6 +232,7 @@ pub struct Dyld {
     thread_exit_routine: Option<GuestFunction>,
     constants_to_link_later: Vec<(MutPtr<ConstVoidPtr>, &'static HostConstant)>,
     non_lazy_host_functions: HashMap<&'static str, GuestFunction>,
+    block_class_descriptors: HashMap<String, ConstVoidPtr>,
 }
 
 impl Dyld {
@@ -261,6 +262,7 @@ impl Dyld {
             thread_exit_routine: None,
             constants_to_link_later: Vec::new(),
             non_lazy_host_functions: HashMap::new(),
+            block_class_descriptors: HashMap::new(),
         }
     }
 
@@ -482,6 +484,21 @@ impl Dyld {
         }
     }
 
+    // Concrete block descriptors are identity tokens for the C Blocks ABI.
+    // The Blocks runtime uses flags to copy and release raw guest blocks.
+    // These are not registered Objective-C classes: direct ObjC messages to
+    // raw blocks remain unsupported.
+    fn block_class_descriptor(&mut self, mem: &mut Mem, symbol: &str) -> Option<ConstVoidPtr> {
+        if !matches!(symbol, "__NSConcreteGlobalBlock" | "__NSConcreteStackBlock" | "__NSConcreteMallocBlock") {
+            return None;
+        }
+        Some(*self.block_class_descriptors.entry(symbol.to_owned()).or_insert_with(|| {
+            let ptr = mem.alloc(32 * 4);
+            mem.bytes_at_mut(ptr.cast(), 32 * 4).fill(0);
+            ptr.cast_const()
+        }))
+    }
+
     /// Link non-lazy symbols for a loaded binary.
     ///
     /// These are usually constants, Objective-C classes, or vtable pointers.
@@ -508,6 +525,8 @@ impl Dyld {
                 objc.link_class(name, /* is_metaclass: */ true, mem)
                     .cast()
                     .cast_const()
+            } else if let Some(address) = self.block_class_descriptor(mem, name) {
+                address
             } else if name == "___CFConstantStringClassReference" {
                 // See ns_string::register_constant_strings
                 nil.cast().cast_const()
@@ -587,6 +606,11 @@ impl Dyld {
                     mem.write(ptr_ptr, Ptr::from_bits(addr));
                     continue 'ptr_loop;
                 }
+            }
+
+            if let Some(address) = self.block_class_descriptor(mem, symbol) {
+                mem.write(ptr_ptr, address);
+                continue;
             }
 
             if let Some((symbol, _)) = search_host_dylibs(|dylib| dylib.function_exports, symbol) {

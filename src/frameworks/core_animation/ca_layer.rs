@@ -15,7 +15,9 @@ use crate::frameworks::core_graphics::cg_bitmap_context::{
     CGBitmapContextCreate, CGBitmapContextGetHeight, CGBitmapContextGetWidth,
 };
 use crate::frameworks::core_graphics::cg_color::{CGColorHostObject, CGColorRef};
-use crate::frameworks::core_graphics::cg_color_space::CGColorSpaceCreateDeviceRGB;
+use crate::frameworks::core_graphics::cg_color_space::{
+    kCGColorSpaceGenericRGB, CGColorSpaceCreateDeviceRGB,
+};
 use crate::frameworks::core_graphics::cg_context::{
     CGContextClearRect, CGContextRef, CGContextRelease, CGContextTranslateCTM,
 };
@@ -49,6 +51,12 @@ pub(super) struct CALayerHostObject {
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
+    // Shadow properties are preserved for API compatibility. The compositor
+    // does not yet draw layer shadows.
+    shadow_color: Option<CGColorHostObject>,
+    shadow_offset: CGSize,
+    shadow_opacity: f32,
+    shadow_radius: CGFloat,
     pub(super) needs_display: bool,
     pub(super) needs_display_on_bounds_change: bool,
     /// `CGImageRef*`
@@ -127,6 +135,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         opacity: 1.0,
         background_color: None, // transparency
         corner_radius: 0.0,
+        shadow_color: Some(CGColorHostObject {
+            color_space_name: kCGColorSpaceGenericRGB,
+            r: 0.0, g: 0.0, b: 0.0, a: 1.0,
+        }),
+        shadow_offset: CGSize { width: 0.0, height: -3.0 },
+        shadow_opacity: 0.0,
+        shadow_radius: 3.0,
         needs_display: false,
         needs_display_on_bounds_change: false,
         contents: nil,
@@ -384,6 +399,45 @@ pub const CLASSES: ClassExports = objc_classes! {
     if is_implicit_animation_enabled(env, this) && old_color_ref != nil && new_color_ref != nil {
         add_default_implied_basic_animation(env, this, "backgroundColor", old_color_ref, new_color_ref);
     }
+}
+
+// Like backgroundColor, copy the host-side CGColor value: no dangling guest
+// pointer when the caller releases its original CGColor.
+- (CGColorRef)shadowColor {
+    if let Some(color) = env.objc.borrow::<CALayerHostObject>(this).shadow_color {
+        let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
+        let obj = env.objc.alloc_object(class, Box::new(color), &mut env.mem);
+        autorelease(env, obj)
+    } else {
+        nil
+    }
+}
+- (())setShadowColor:(CGColorRef)color {
+    let color = if color == nil { None } else {
+        Some(*env.objc.borrow::<CGColorHostObject>(color))
+    };
+    env.objc.borrow_mut::<CALayerHostObject>(this).shadow_color = color;
+}
+- (CGSize)shadowOffset {
+    env.objc.borrow::<CALayerHostObject>(this).shadow_offset
+}
+- (())setShadowOffset:(CGSize)offset {
+    env.objc.borrow_mut::<CALayerHostObject>(this).shadow_offset = offset;
+}
+- (f32)shadowOpacity {
+    env.objc.borrow::<CALayerHostObject>(this).shadow_opacity
+}
+- (())setShadowOpacity:(f32)opacity {
+    env.objc.borrow_mut::<CALayerHostObject>(this).shadow_opacity = opacity;
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("layer-shadow", format_args!("layer={this:?} opacity={opacity} (not rendered)"));
+    }
+}
+- (CGFloat)shadowRadius {
+    env.objc.borrow::<CALayerHostObject>(this).shadow_radius
+}
+- (())setShadowRadius:(CGFloat)radius {
+    env.objc.borrow_mut::<CALayerHostObject>(this).shadow_radius = radius;
 }
 
 - (CGFloat)cornerRadius {
