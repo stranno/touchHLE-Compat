@@ -40,10 +40,18 @@ impl State {
         &mut self,
         env: &mut Environment,
         layer: id,
-    ) -> CALayerHostObject {
-        // Clone given layer
-        let original = env.objc.borrow::<CALayerHostObject>(layer);
-        let mut presentation = original.clone();
+    ) -> (CALayerHostObject, bool) {
+        // The animation snapshot only needs to know whether a submitted frame
+        // exists. Do not deep-copy the RGBA buffer (600 KiB at 320x480) on every
+        // composition. Restore the original before any guest animation calls.
+        let (mut presentation, has_presented_pixels) = {
+            let original = env.objc.borrow_mut::<CALayerHostObject>(layer);
+            let pixels = original.presented_pixels.take();
+            let presentation = original.clone();
+            let has_presented_pixels = pixels.is_some();
+            original.presented_pixels = pixels;
+            (presentation, has_presented_pixels)
+        };
 
         // Loop over all animations and set the presentation layer's values
         let named_animations: Vec<(Option<String>, id)> = presentation
@@ -253,7 +261,7 @@ impl State {
             }
         }
 
-        presentation
+        (presentation, has_presented_pixels)
     }
 
     pub fn update_started_and_finished_animations(self, env: &mut Environment) {

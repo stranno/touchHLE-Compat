@@ -144,6 +144,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     }
     crate::diagnostics::count("composition_draw");
     let diag_start = crate::diagnostics::time_start();
+    let display_start = crate::diagnostics::time_start();
     let window_layers: Vec<id> = windows
         .into_iter()
         .map(|window| {
@@ -153,6 +154,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
             layer
         })
         .collect();
+    crate::diagnostics::time_end("composition_display_layers", display_start);
 
     let screen_bounds: CGRect = {
         let screen: id = msg_class![env; UIScreen mainScreen];
@@ -173,6 +175,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     let cumulative_transform = Matrix::<4>::identity();
     let opacity = 1.0;
 
+    let setup_start = crate::diagnostics::time_start();
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
 
@@ -347,6 +350,8 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         gles.BindBuffer(gles11::ELEMENT_ARRAY_BUFFER, misc_gl_objects.index_buffer);
     }
     std::mem::drop(gles);
+    crate::diagnostics::time_end("composition_gl_setup", setup_start);
+    let layers_start = crate::diagnostics::time_start();
 
     // Assumes the windows in the list are ordered back-to-front.
     // TODO: this may not be correct once we support windowLevel.
@@ -362,6 +367,9 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
             );
         }
     }
+
+    crate::diagnostics::time_end("composition_layers", layers_start);
+    let present_start = crate::diagnostics::time_start();
 
     // Re-borrow
     let window = env.window.as_mut().unwrap();
@@ -394,6 +402,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         );
     }
     std::mem::drop(gles);
+    crate::diagnostics::time_end("composition_present_draw", present_start);
     window.swap_window();
 
     animation_state.update_started_and_finished_animations(env);
@@ -454,36 +463,70 @@ unsafe fn composite_layer_recursive(
 
     // This is both acting as the presentationLayer and the private render layer
     // It might need to be reworked in the future into a guest presentationLayer
-    let host_obj = animation_state.create_presentation_layer(env, layer);
+    let (host_obj, has_presented_pixels) = animation_state.create_presentation_layer(env, layer);
 
     if host_obj.hidden {
         return;
     }
 
+    let opacity = opacity * host_obj.opacity;
+    let cumulative_transform =
+        <Matrix<4> as From<_>>::from(host_obj.superlayer_to_layer_transform())
+            .multiply(&cumulative_transform);
+    let need_texture =
+        has_presented_pixels || host_obj.contents != nil || host_obj.cg_context.is_some();
+
+    // Container-only layers still contribute their transform and opacity, but
+    // have no geometry to draw. Avoid GL context/state work for those layers.
+    if host_obj.background_color.is_some() || need_texture {
+        draw_layer(
+            env,
+            layer,
+            &host_obj,
+            cumulative_transform,
+            opacity,
+            need_texture,
+        );
+    } else {
+        crate::diagnostics::count("compositor_container_skip");
+    }
+
+    // Avoid holding a borrow while recursing. Preserve the real layer's
+    // current child order, including changes made by animation callbacks.
+    let sublayers = env.objc.borrow::<CALayerHostObject>(layer).sublayers.clone();
+    for child_layer in sublayers {
+        // TODO: clipping/masksToBounds support
+        composite_layer_recursive(
+            env,
+            animation_state,
+            child_layer,
+            cumulative_transform,
+            opacity,
+        );
+    }
+}
+
+/// Draw the contents of one presentation layer. The window context is only
+/// needed for layers with actual drawable content.
+unsafe fn draw_layer(
+    env: &mut Environment,
+    layer: id,
+    host_obj: &CALayerHostObject,
+    cumulative_transform: Matrix<4>,
+    opacity: CGFloat,
+    need_texture: bool,
+) {
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
 
-    let opacity = opacity * host_obj.opacity;
-    let cumulative_transform = {
-        let CALayerHostObject { bounds, .. } = host_obj;
-
-        // Update the transform to match this layer's co-ordinate space.
-        let cumulative_transform =
-            <Matrix<4> as From<_>>::from(host_obj.superlayer_to_layer_transform())
-                .multiply(&cumulative_transform);
-
-        // Reposition and scale the unit quad (see ARRAY_BUFFER binding)
-        // so it will have the right size in this layer's co-ordinate space.
-        gles.MatrixMode(gles11::MODELVIEW);
-        load_matrix(
-            gles.as_mut(),
-            Matrix::<4>::from(&Matrix::scale_2d(bounds.size.width, bounds.size.height))
-                .multiply(&Matrix::translate_3d(bounds.origin.x, bounds.origin.y, 0.0))
-                .multiply(&cumulative_transform),
-        );
-
-        cumulative_transform
-    };
+    let bounds = host_obj.bounds;
+    gles.MatrixMode(gles11::MODELVIEW);
+    load_matrix(
+        gles.as_mut(),
+        Matrix::<4>::from(&Matrix::scale_2d(bounds.size.width, bounds.size.height))
+            .multiply(&Matrix::translate_3d(bounds.origin.x, bounds.origin.y, 0.0))
+            .multiply(&cumulative_transform),
+    );
 
     // Draw background color, if any
     let have_background = if let Some(background_color) = host_obj.background_color {
@@ -563,10 +606,8 @@ unsafe fn composite_layer_recursive(
         false
     };
 
-    let need_texture = host_obj.presented_pixels.is_some()
-        || host_obj.contents != nil
-        || host_obj.cg_context.is_some();
     let need_update = need_texture && !host_obj.gles_texture_is_up_to_date;
+    let mut texture_dimensions = host_obj.gles_texture_dimensions;
 
     if need_texture {
         if let Some(texture) = host_obj.gles_texture {
@@ -578,6 +619,7 @@ unsafe fn composite_layer_recursive(
             gles.BindTexture(gles11::TEXTURE_2D, texture);
             // Update original layer texture
             env.objc.borrow_mut::<CALayerHostObject>(layer).gles_texture = Some(texture);
+            texture_dimensions = None;
         }
     }
 
@@ -585,18 +627,22 @@ unsafe fn composite_layer_recursive(
     if need_update {
         let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
         if let Some((ref mut pixels, width, height)) = original_host_obj.presented_pixels {
-            // The pixels are always RGBA, but if the layer is opaque then the
-            // alpha channel is meant to be ignored. glTexImage2D() has no
-            // option to ignore it, so let's manually set them to 255.
+            // Opaque layers may still be faded by a parent/animation. Preserve
+            // the existing alpha semantics even when reusing texture storage.
             if original_host_obj.opaque {
-                let mut i = 3;
-                while i < pixels.len() {
-                    pixels[i] = 255;
-                    i += 4;
+                let alpha_start = crate::diagnostics::time_start();
+                for rgba in pixels.chunks_exact_mut(4) {
+                    rgba[3] = 255;
                 }
+                crate::diagnostics::time_end("compositor_eagl_alpha", alpha_start);
             }
 
-            upload_rgba8_pixels(gles.as_mut(), pixels, (width, height));
+            upload_layer_rgba8_pixels(
+                gles.as_mut(),
+                pixels,
+                (width, height),
+                &mut texture_dimensions,
+            );
         }
     }
 
@@ -607,22 +653,32 @@ unsafe fn composite_layer_recursive(
 
             // No special handling for opacity is needed here: the alpha channel
             // on an image is meaningful and won't be ignored.
-            upload_rgba8_pixels(gles.as_mut(), image.pixels(), image.dimensions());
+            upload_layer_rgba8_pixels(
+                gles.as_mut(),
+                image.pixels(),
+                image.dimensions(),
+                &mut texture_dimensions,
+            );
         } else if let Some(cg_context) = host_obj.cg_context {
             // Make sure this is in sync with the code in ca_layer.rs that
             // sets up the context!
             let (width, height, data) = cg_bitmap_context::get_data(&env.objc, cg_context);
             let size = width * height * 4;
             let pixels = env.mem.bytes_at(data.cast(), size);
-            upload_rgba8_pixels(gles.as_mut(), pixels, (width, height));
+            upload_layer_rgba8_pixels(
+                gles.as_mut(),
+                pixels,
+                (width, height),
+                &mut texture_dimensions,
+            );
         }
     }
 
     if need_update {
         // Update original layer field
-        env.objc
-            .borrow_mut::<CALayerHostObject>(layer)
-            .gles_texture_is_up_to_date = true;
+        let original = env.objc.borrow_mut::<CALayerHostObject>(layer);
+        original.gles_texture_is_up_to_date = true;
+        original.gles_texture_dimensions = texture_dimensions;
     }
 
     // Draw texture, if any
@@ -666,20 +722,6 @@ unsafe fn composite_layer_recursive(
             gles11::UNSIGNED_BYTE,
             0 as *const GLvoid,
         );
-    }
-    std::mem::drop(gles);
-
-    // avoid holding mutable borrow while recursing
-    let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
-    for &child_layer in &original_host_obj.sublayers.clone() {
-        // TODO: clipping/masksToBounds support
-        composite_layer_recursive(
-            env,
-            animation_state,
-            child_layer,
-            cumulative_transform,
-            opacity,
-        )
     }
 }
 
@@ -765,4 +807,34 @@ unsafe fn upload_rgba8_pixels(gles: &mut dyn GLES, pixels: &[u8], dimensions: (u
         gles11::TEXTURE_MAG_FILTER,
         gles11::LINEAR as _,
     );
+}
+
+/// Update the bound layer texture without reallocating its storage on every
+/// submitted frame. Reallocate if the drawable or bitmap changes dimensions.
+unsafe fn upload_layer_rgba8_pixels(
+    gles: &mut dyn GLES,
+    pixels: &[u8],
+    dimensions: (u32, u32),
+    allocated_dimensions: &mut Option<(u32, u32)>,
+) {
+    let start = crate::diagnostics::time_start();
+    if *allocated_dimensions == Some(dimensions) {
+        gles.TexSubImage2D(
+            gles11::TEXTURE_2D,
+            0,
+            0,
+            0,
+            dimensions.0 as _,
+            dimensions.1 as _,
+            gles11::RGBA,
+            gles11::UNSIGNED_BYTE,
+            pixels.as_ptr() as *const _,
+        );
+        crate::diagnostics::count("compositor_texture_update");
+    } else {
+        upload_rgba8_pixels(gles, pixels, dimensions);
+        *allocated_dimensions = Some(dimensions);
+        crate::diagnostics::count("compositor_texture_allocate");
+    }
+    crate::diagnostics::time_end("compositor_texture_upload", start);
 }

@@ -92,6 +92,31 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore required persistent diagnostic debug key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "::error::Missing TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64; refusing to generate an incompatible signing key."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          keystore="$HOME/.android/debug.keystore"
+          printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$keystore"
+          chmod 600 "$keystore"
+          test -s "$keystore"
+          keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
+          fingerprint="$(keytool -exportcert -keystore "$keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+          echo "EXPECTED_DEBUG_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+          echo "Persistent signing certificate SHA-256: $fingerprint"
       - name: Prepare Rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -135,10 +160,6 @@ jobs:
           curl -fL --retry 5 --retry-all-errors -o cmake.tgz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
           tar xzf cmake.tgz -C vendor
           mv vendor/cmake-3.31.6-linux-x86_64 vendor/cmake
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
       - uses: android-actions/setup-android@v4
         with:
           cmdline-tools-version: '12266719'
@@ -170,17 +191,6 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-read-only: false
-      - name: Restore optional persistent diagnostic debug key
-        env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64 }}
-        shell: bash
-        run: |
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            chmod 600 "$HOME/.android/debug.keystore"
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
-          fi
       - name: Build once (release ARM64)
         working-directory: android
         env:
@@ -193,6 +203,7 @@ jobs:
       - name: Verify APK contents and signature
         shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           from zipfile import ZipFile
           with ZipFile('touchHLE-Compat-Android-arm64.apk') as apk:
@@ -200,7 +211,13 @@ jobs:
                   assert name in apk.namelist(), name
               assert b'com.nny.snowcraftgame: --compat-trace' in apk.read('assets/touchHLE_default_options.txt')
           PY
-          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify touchHLE-Compat-Android-arm64.apk
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs touchHLE-Compat-Android-arm64.apk | tee "$RUNNER_TEMP/touchhle-apk-signature.txt"
+          actual="$(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/touchhle-apk-signature.txt" | tr '[:upper:]' '[:lower:]')"
+          if [ "$actual" != "$EXPECTED_DEBUG_CERT_SHA256" ]; then
+            echo "::error::APK signing certificate does not match the persistent diagnostic key."
+            exit 1
+          fi
+          echo "APK signature matches the persistent diagnostic key."
       - uses: actions/upload-artifact@v4
         with:
           name: touchHLE-Compat-Android-arm64
@@ -212,3 +229,90 @@ jobs:
           name: touchHLE-Compat-Android-build-log
           path: touchHLE-android-build.log
           if-no-files-found: ignore
+
+  notify:
+    name: Telegram build notification
+    needs: [windows, android]
+    # Notify once after all selected targets finish, including failed builds.
+    # Superseded/cancelled workflow runs should not spam the channel.
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Send build result
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          if not token or not chat:
+              print("::warning::Telegram notification skipped: configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.")
+              sys.exit(0)
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              print("::warning::TELEGRAM_BOT_TOKEN has an invalid format.")
+              sys.exit(1)
+
+          windows = os.environ["WINDOWS_RESULT"]
+          android = os.environ["ANDROID_RESULT"]
+          states = {"success": "✅ OK", "failure": "❌ Failed",
+                    "skipped": "⏭ Skipped", "cancelled": "⚠ Cancelled"}
+          results = (windows, android)
+          headline = ("❌ Build failed" if "failure" in results else
+                      "⚠ Build incomplete" if "cancelled" in results else
+                      "✅ Build completed" if "success" in results else
+                      "⏭ Build skipped")
+          run_url = (f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'
+                     f'/actions/runs/{os.environ["GITHUB_RUN_ID"]}')
+          message = "\n".join((
+              f'{headline} — {os.environ["GITHUB_REPOSITORY"]}',
+              f'Windows: {states.get(windows, windows)}',
+              f'Android ARM64: {states.get(android, android)}',
+              f'Branch: {os.environ["GITHUB_REF_NAME"]}',
+              f'Commit: {os.environ["GITHUB_SHA"][:8]}',
+              run_url,
+          ))
+          data = json.dumps({
+              "chat_id": chat,
+              "text": message,
+              "link_preview_options": {"is_disabled": True},
+          }).encode("utf-8")
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=data,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          # Never log the full URL, response body, token, or chat ID.
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as error:
+              hint = {
+                  400: "Check TELEGRAM_CHAT_ID and the bot's access to the chat.",
+                  401: "Check TELEGRAM_BOT_TOKEN.",
+                  403: "Check whether the bot can post in the chat.",
+              }.get(error.code, "Check the Telegram service.")
+              print(f"::warning::Telegram notification failed (HTTP {error.code}). {hint}")
+              sys.exit(1)
+          except (OSError, ValueError):
+              print("::warning::Telegram notification failed (network or response error).")
+              sys.exit(1)
+          if not result.get("ok"):
+              print("::warning::Telegram rejected the message.")
+              sys.exit(1)
+          print("Telegram notification sent successfully.")
+          PY

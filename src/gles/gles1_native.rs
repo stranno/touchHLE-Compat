@@ -50,8 +50,17 @@ impl GLESContext for GLES1NativeContext {
         unsafe {
             window.make_gl_context_current(&self.gl_ctx);
         }
-        gles11::load_with(|s| window.gl_get_proc_address(s));
-        self.is_loaded = true;
+        // Android uses the same EGL/GLES driver entry points across the
+        // contexts in this window. Reloading all symbols on every switch
+        // between guest and compositor is unnecessary. Keep the existing
+        // context-specific reload policy on desktop (notably WGL).
+        if !cfg!(target_os = "android") || !self.is_loaded {
+            let start = crate::diagnostics::time_start();
+            gles11::load_with(|s| window.gl_get_proc_address(s));
+            self.is_loaded = true;
+            crate::diagnostics::count("native_gles_symbol_load");
+            crate::diagnostics::time_end("native_gles_symbol_load", start);
+        }
         Box::new(GLES1Native {
             _gl_lifetime: PhantomData,
         })
@@ -69,8 +78,13 @@ impl GLESContext for GLES1NativeContext {
         }
 
         make_current_fn(&self.gl_ctx);
-        gles11::load_with(loader_fn);
-        self.is_loaded = true;
+        if !cfg!(target_os = "android") || !self.is_loaded {
+            let start = crate::diagnostics::time_start();
+            gles11::load_with(loader_fn);
+            self.is_loaded = true;
+            crate::diagnostics::count("native_gles_symbol_load");
+            crate::diagnostics::time_end("native_gles_symbol_load", start);
+        }
         Box::new(GLES1Native {
             _gl_lifetime: PhantomData,
         })
