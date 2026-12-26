@@ -10,7 +10,7 @@ use super::ns_property_list_serialization::{
     deserialize_plist_from_file, NSPropertyListBinaryFormat_v1_0,
 };
 use super::{
-    _nib_archive_decoder, ns_keyed_unarchiver, ns_string, ns_url, NSComparisonResult, NSNotFound,
+    _nib_archive_decoder, ns_keyed_unarchiver, ns_sort_descriptor, ns_string, ns_url, NSComparisonResult, NSNotFound,
     NSRange, NSUInteger,
 };
 use crate::abi::{CallFromHost, DotDotDot, GuestFunction};
@@ -214,6 +214,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, array_imm)
 }
 
+- (id)sortedArrayUsingDescriptors:(id)descriptors {
+    let array: id = msg![env; this mutableCopy];
+    () = msg![env; array sortUsingDescriptors:descriptors];
+    let result: id = msg![env; array copy];
+    release(env, array);
+    autorelease(env, result)
+}
+
 - (NSUInteger)hash {
     // TODO: define better hash
     msg![env; this count]
@@ -344,6 +352,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let other: id = msg_class![env; NSArray alloc];
     let other: id = msg![env; other initWithArray:this];
     other
+}
+
+- (())sortUsingDescriptors:(id)descriptors {
+    ns_sort_descriptor::sort_with_descriptors(env, this, descriptors);
 }
 
 @end

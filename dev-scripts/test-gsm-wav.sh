@@ -22,6 +22,8 @@ mod symphonia_formats {
 mod gsm_wav;
 #[path = "$root/src/audio/pcm_conversion.rs"]
 mod pcm_conversion;
+#[path = "$root/src/frameworks/foundation/number_format.rs"]
+mod number_format;
 RUST
 rustc --edition 2021 --test harness.rs -L native="$tmp" -l static=touchhle_gsm -o gsm-tests
 ./gsm-tests
