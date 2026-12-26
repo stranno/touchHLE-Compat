@@ -10,7 +10,8 @@
 
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::core_foundation::time::CFTimeInterval;
-use crate::frameworks::foundation::ns_run_loop::run_run_loop_single_iteration;
+use crate::frameworks::foundation::ns_run_loop::{run_cf_run_loop, run_run_loop_single_iteration};
+use std::time::{Duration, Instant};
 use crate::frameworks::foundation::ns_string;
 use crate::objc::{id, msg, msg_class};
 use crate::Environment;
@@ -46,7 +47,15 @@ fn CFRunLoopRunInMode(
             || msg![env; mode isEqualToString:common_modes]
     );
     let current_run_loop = CFRunLoopGetCurrent(env);
-    if seconds == 0.0 {
+    let cf_deadline = if env.options.legacy_frame_pacing && seconds.is_finite() {
+        Duration::try_from_secs_f64(seconds.max(0.0)).ok()
+            .and_then(|duration| Instant::now().checked_add(duration))
+    } else {
+        None
+    };
+    if let Some(deadline) = cf_deadline {
+        run_cf_run_loop(env, current_run_loop, deadline);
+    } else if seconds == 0.0 {
         run_run_loop_single_iteration(env, current_run_loop);
     } else {
         let limit_date: id = msg_class![env; NSDate dateWithTimeIntervalSinceNow:seconds];

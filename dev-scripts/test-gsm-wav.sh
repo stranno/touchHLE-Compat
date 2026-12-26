@@ -24,6 +24,8 @@ mod gsm_wav;
 mod pcm_conversion;
 #[path = "$root/src/frameworks/foundation/number_format.rs"]
 mod number_format;
+#[path = "$root/src/frame_timing.rs"]
+mod frame_timing;
 RUST
 rustc --edition 2021 --test harness.rs -L native="$tmp" -l static=touchhle_gsm -o gsm-tests
 ./gsm-tests

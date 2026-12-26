@@ -400,10 +400,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: decode the various other UIView properties
 
     let key_ns_string = get_static_str(env, "UIBounds");
-    let bounds: CGRect = msg![env; coder decodeCGRectForKey:key_ns_string];
+    let mut bounds: CGRect = msg![env; coder decodeCGRectForKey:key_ns_string];
 
     let key_ns_string = get_static_str(env, "UICenter");
-    let center: CGPoint = msg![env; coder decodeCGPointForKey:key_ns_string];
+    let mut center: CGPoint = msg![env; coder decodeCGPointForKey:key_ns_string];
 
     let key_ns_string = get_static_str(env, "UIHidden");
     let hidden: bool = msg![env; coder decodeBoolForKey:key_ns_string];
@@ -423,6 +423,39 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UISubviews");
     let subviews: id = msg![env; coder decodeObjectForKey:key_ns_string];
     let subview_count: NSUInteger = msg![env; subviews count];
+
+    // UIKit coordinates stay in portrait even when the display is rotated.
+    // UIApplicationMain sets status_bar_hidden after loading the main NIB,
+    // so also inspect the bundle's launch-time status bar preference.
+    if env.options.legacy_ui_layout
+        && (env.bundle.status_bar_hidden()
+            || env.framework_state.uikit.ui_application.status_bar_hidden)
+    {
+        let screen: id = msg_class![env; UIScreen mainScreen];
+        let screen_bounds: CGRect = msg![env; screen bounds];
+        let view_class: Class = msg![env; this class];
+        let plain_view = env.objc.get_class_name(view_class) == "UIView";
+        let layer_class: Class = msg![env; view_class layerClass];
+        let eagl_class = env.objc.get_known_class("CAEAGLLayer", &mut env.mem);
+        let eagl_view = env.objc.class_is_subclass_of(layer_class, eagl_class);
+        let near = |a: CGFloat, b: CGFloat| (a - b).abs() < 0.01;
+        if (plain_view || eagl_view)
+            && near(screen_bounds.origin.x, 0.0)
+            && near(screen_bounds.origin.y, 0.0)
+            && near(screen_bounds.size.width, 320.0)
+            && near(screen_bounds.size.height, 480.0)
+            && near(bounds.origin.x, 0.0)
+            && near(bounds.origin.y, 0.0)
+            && near(bounds.size.width, screen_bounds.size.width)
+            && near(bounds.size.height, screen_bounds.size.height - 20.0)
+            && near(center.x, bounds.size.width / 2.0)
+            && near(center.y, bounds.size.height / 2.0)
+        {
+            log!("Legacy fullscreen NIB: expanding view {this:?} from {bounds} to {screen_bounds}");
+            bounds = screen_bounds;
+            center = CGPoint { x: bounds.size.width / 2.0, y: bounds.size.height / 2.0 };
+        }
+    }
     if crate::diagnostics::enabled() {
         crate::diagnostics::note("nib-view", format_args!("view={this:?} bounds={bounds} center={center} hidden={hidden} opaque={opaque} subviews={subview_count}"));
     }

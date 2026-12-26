@@ -249,7 +249,7 @@ fn objc_msgSend_inner(
 
             if let Some(imp) = methods.get(&selector) {
                 log_dbg!("Found method on: {}", name);
-                if crate::diagnostics::enabled() {
+                if crate::diagnostics::detailed() {
                     crate::diagnostics::event(format_args!("objc [{name} {}] receiver={receiver:?}", selector.as_str(&env.mem)));
                 }
                 match imp {

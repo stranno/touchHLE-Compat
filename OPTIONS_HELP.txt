@@ -258,6 +258,23 @@ Other options:
         Records frame cadence, host calls, recent Objective-C/object history,
         timer/input/audio and graphics route diagnostics. Adds profiling overhead.
 
+    --compat-summary
+        Keep periodic frame, CPU, timer, audio and graphics counters without
+        formatting a history entry for each Objective-C or HLE call. Also
+        enables compatibility diagnostics. Use --compat-trace to restore
+        full history, or --no-compat-trace to turn diagnostics off.
+
+    --legacy-ui-layout / --no-legacy-ui-layout
+        Expand legacy fullscreen 320x460 NIB views to 320x480 when the
+        application hides the status bar; use transparent default text
+        fields and let disabled text fields pass input to underlying views.
+        Disabled by default except in the per-app compatibility profile.
+
+    --legacy-frame-pacing / --no-legacy-frame-pacing
+        Respect CFRunLoop timeouts, present fresh EAGL frames promptly and
+        coalesce periodic compositor refreshes. Keeps the normal FPS limit.
+        Disabled by default except in the per-app compatibility profile.
+
     --legacy-2d-audio / --no-legacy-2d-audio
         Bypass OpenAL spatial attenuation for legacy apps with inaudible
         effects. Preserves guest gain and pitch. Disabled by default.

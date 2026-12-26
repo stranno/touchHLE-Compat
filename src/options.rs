@@ -55,6 +55,9 @@ pub struct Options {
     pub headless: bool,
     pub print_fps: bool,
     pub compat_trace: bool,
+    pub compat_trace_detailed: bool,
+    pub legacy_ui_layout: bool,
+    pub legacy_frame_pacing: bool,
     pub legacy_2d_audio: bool,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
@@ -90,6 +93,9 @@ impl Default for Options {
             headless: false,
             print_fps: false,
             compat_trace: false,
+            compat_trace_detailed: true,
+            legacy_ui_layout: false,
+            legacy_frame_pacing: false,
             legacy_2d_audio: false,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
@@ -233,6 +239,18 @@ impl Options {
             self.popup_errors = false;
         } else if arg == "--compat-trace" {
             self.compat_trace = true;
+            self.compat_trace_detailed = true;
+        } else if arg == "--compat-summary" {
+            self.compat_trace = true;
+            self.compat_trace_detailed = false;
+        } else if arg == "--legacy-ui-layout" {
+            self.legacy_ui_layout = true;
+        } else if arg == "--no-legacy-ui-layout" {
+            self.legacy_ui_layout = false;
+        } else if arg == "--legacy-frame-pacing" {
+            self.legacy_frame_pacing = true;
+        } else if arg == "--no-legacy-frame-pacing" {
+            self.legacy_frame_pacing = false;
         } else if arg == "--no-compat-trace" {
             self.compat_trace = false;
         } else if arg == "--legacy-2d-audio" {

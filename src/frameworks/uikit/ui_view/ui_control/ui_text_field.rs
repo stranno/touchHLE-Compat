@@ -56,6 +56,14 @@ impl Default for UITextFieldHostObject {
     }
 }
 
+fn layout_text_label(env: &mut Environment, field: id) {
+    let label = env.objc.borrow::<UITextFieldHostObject>(field).text_label;
+    if label != nil {
+        let bounds: CGRect = msg![env; field bounds];
+        () = msg![env; label setFrame:bounds];
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -74,8 +82,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithFrame:(CGRect)frame {
     let this: id = msg_super![env; this initWithFrame:frame];
 
-    () = msg![env; this setOpaque:true];
-    let bg_color: id = msg_class![env; UIColor whiteColor];
+    let legacy = env.options.legacy_ui_layout;
+    () = msg![env; this setOpaque:(!legacy)];
+    let bg_color: id = if legacy {
+        msg_class![env; UIColor clearColor]
+    } else {
+        msg_class![env; UIColor whiteColor]
+    };
     () = msg![env; this setBackgroundColor:bg_color];
 
     let text_label: id = msg_class![env; UILabel new];
@@ -89,6 +102,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     host_obj.text_label = text_label;
 
     () = msg![env; this addSubview:text_label];
+    if env.options.legacy_ui_layout {
+        let clear: id = msg_class![env; UIColor clearColor];
+        () = msg![env; text_label setBackgroundColor:clear];
+        () = msg![env; text_label setUserInteractionEnabled:false];
+        layout_text_label(env, this);
+    }
 
     this
 }
@@ -104,6 +123,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     host_obj.text_label = text_label;
 
     () = msg![env; this addSubview:text_label];
+    if env.options.legacy_ui_layout {
+        let clear: id = msg_class![env; UIColor clearColor];
+        () = msg![env; text_label setBackgroundColor:clear];
+        () = msg![env; text_label setUserInteractionEnabled:false];
+        layout_text_label(env, this);
+    }
 
     this
 }
@@ -119,10 +144,31 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())layoutSubviews {
-    let text_label = env.objc.borrow_mut::<UITextFieldHostObject>(this).text_label;
-    let bounds: CGRect = msg![env; this bounds];
+    layout_text_label(env, this);
+}
 
-    () = msg![env; text_label setFrame:bounds];
+- (())setFrame:(CGRect)frame {
+    () = msg_super![env; this setFrame:frame];
+    if env.options.legacy_ui_layout {
+        layout_text_label(env, this);
+    }
+}
+
+- (())setBounds:(CGRect)bounds {
+    () = msg_super![env; this setBounds:bounds];
+    if env.options.legacy_ui_layout {
+        layout_text_label(env, this);
+    }
+}
+
+- (id)hitTest:(CGPoint)point withEvent:(id)event {
+    if env.options.legacy_ui_layout {
+        let enabled: bool = msg![env; this isEnabled];
+        if !enabled {
+            return nil;
+        }
+    }
+    msg_super![env; this hitTest:point withEvent:event]
 }
 
 - (id)text {

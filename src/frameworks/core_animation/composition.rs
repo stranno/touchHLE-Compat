@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 pub(super) struct State {
     texture_framebuffer: Option<(GLuint, GLuint)>,
     recomposite_next: Option<Instant>,
+    composing: bool,
     fps_counter: Option<FpsCounter>,
     misc_gl_objects: Option<MiscGlObjects>,
 }
@@ -63,6 +64,18 @@ unsafe fn load_matrix(gles: &mut dyn GLES, matrix: Matrix<4>) {
 ///
 /// Returns the time a recomposite is due, if any.
 pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<Instant> {
+    // Animation/delegate callbacks may re-enter guest code while composing.
+    // Only the opt-in path forces fresh frames from within a guest callback.
+    if env.options.legacy_frame_pacing {
+        let state = &env.framework_state.core_animation.composition;
+        if state.composing {
+            return state.recomposite_next;
+        }
+        if !force && state.recomposite_next.is_some_and(|next| next > Instant::now()) {
+            crate::diagnostics::count("composition_deferred");
+            return state.recomposite_next;
+        }
+    }
     let mut animation_state = animation::State::default();
     let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
     if !windows.iter().any(|&window| !msg![env; window isHidden]) {
@@ -87,7 +100,12 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
 
     let now = Instant::now();
     let interval = 1.0 / 60.0; // 60Hz
-    let new_recomposite_next = if let Some(recomposite_next) = env
+    let mut new_recomposite_next = if force && env.options.legacy_frame_pacing {
+        // A forced fresh frame can arrive before the previous periodic
+        // deadline. Start from now, rather than advancing the old deadline
+        // on every early frame and accumulating an artificial delay.
+        Some(now + Duration::from_secs_f64(interval))
+    } else if let Some(recomposite_next) = env
         .framework_state
         .core_animation
         .composition
@@ -120,6 +138,10 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .composition
         .recomposite_next = new_recomposite_next;
 
+    if env.options.legacy_frame_pacing {
+        env.framework_state.core_animation.composition.composing = true;
+        if force { crate::diagnostics::count("composition_fresh_frame"); }
+    }
     crate::diagnostics::count("composition_draw");
     let diag_start = crate::diagnostics::time_start();
     let window_layers: Vec<id> = windows
@@ -377,6 +399,18 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     animation_state.update_started_and_finished_animations(env);
 
     crate::diagnostics::time_end("composition_including_swap", diag_start);
+    if env.options.legacy_frame_pacing {
+        let state = &mut env.framework_state.core_animation.composition;
+        state.composing = false;
+        if force {
+            let finished = Instant::now();
+            let next = new_recomposite_next.unwrap_or(finished);
+            let deferred = crate::frame_timing::coalesced_deadline(next, finished, Duration::from_secs_f64(interval));
+            if deferred > next { crate::diagnostics::count("composition_coalesced"); }
+            new_recomposite_next = Some(deferred);
+            state.recomposite_next = new_recomposite_next;
+        }
+    }
     new_recomposite_next
 }
 

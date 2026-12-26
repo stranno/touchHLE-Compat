@@ -28,6 +28,7 @@
 #[macro_use]
 mod log;
 mod diagnostics;
+mod frame_timing;
 mod abi;
 mod audio;
 mod bundle;
@@ -339,7 +340,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         assert!(parse_result == Ok(true));
     }
 
-    diagnostics::start(options.compat_trace, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access));
+    diagnostics::start(options.compat_trace, options.compat_trace_detailed, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={} detailed={} legacy_ui_layout={} legacy_frame_pacing={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access, options.compat_trace_detailed, options.legacy_ui_layout, options.legacy_frame_pacing));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Environment::new(bundle, fs, options.clone(), app_args.unwrap_or_default())
     }));

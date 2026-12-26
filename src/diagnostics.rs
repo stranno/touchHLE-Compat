@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static DETAILED: AtomicBool = AtomicBool::new(false);
 const HISTORY: usize = 160;
 const WINDOW: Duration = Duration::from_secs(3);
 const MAX_FRAME_SAMPLES: usize = 4096;
@@ -100,6 +101,9 @@ thread_local! {
 #[inline]
 pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
 
+#[inline]
+pub fn detailed() -> bool { enabled() && DETAILED.load(Ordering::Relaxed) }
+
 fn with_trace(f: impl FnOnce(&mut Trace)) {
     if enabled() {
         // Never fail a guest operation because tracing was re-entered.
@@ -111,19 +115,20 @@ fn with_trace(f: impl FnOnce(&mut Trace)) {
     }
 }
 
-pub fn start(active: bool, config: Arguments<'_>) {
+pub fn start(active: bool, detailed: bool, config: Arguments<'_>) {
+    DETAILED.store(detailed, Ordering::Relaxed);
     ENABLED.store(active, Ordering::Relaxed);
     TRACE.with(|state| *state.borrow_mut() = active.then(Trace::new));
     if active { log!("COMPAT start {config}"); }
 }
 
-pub fn event(args: Arguments<'_>) { with_trace(|t| t.recent.push(args)); }
-pub fn object(args: Arguments<'_>) { with_trace(|t| t.lifetime.push(args)); }
+pub fn event(args: Arguments<'_>) { if detailed() { with_trace(|t| t.recent.push(args)); } }
+pub fn object(args: Arguments<'_>) { if detailed() { with_trace(|t| t.lifetime.push(args)); } }
 
 /// First occurrences are also printed, so the log remains useful on hangs.
 pub fn note(key: &'static str, args: Arguments<'_>) {
     with_trace(|t| {
-        t.recent.push(args);
+        if detailed() { t.recent.push(args); }
         let count = t.notes.entry(key).or_default();
         if *count < 24 {
             log!("COMPAT {key}: {args}");
@@ -135,7 +140,7 @@ pub fn note(key: &'static str, args: Arguments<'_>) {
 pub fn host_call(symbol: &'static str, pc: u32, lr: u32) {
     with_trace(|t| {
         *t.calls.entry(symbol).or_default() += 1;
-        t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}"));
+        if detailed() { t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}")); }
     });
 }
 

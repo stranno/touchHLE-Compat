@@ -307,6 +307,22 @@ pub fn run_run_loop(
     single_iteration: bool,
     unix_time_limit: Option<f64>,
 ) {
+    run_run_loop_inner(env, run_loop, single_iteration, unix_time_limit, None);
+}
+
+/// A short CF activation has a monotonic wall-time deadline, unlike the
+/// app picker's single-iteration NSRunLoop which may legitimately wait.
+pub(crate) fn run_cf_run_loop(env: &mut Environment, run_loop: id, deadline: Instant) {
+    run_run_loop_inner(env, run_loop, false, None, Some(deadline));
+}
+
+fn run_run_loop_inner(
+    env: &mut Environment,
+    run_loop: id,
+    single_iteration: bool,
+    unix_time_limit: Option<f64>,
+    cf_deadline: Option<Instant>,
+) {
     if single_iteration {
         log_dbg!(
             "Entering run loop {:?} (single iteration), limit {:?}",
@@ -350,8 +366,10 @@ pub fn run_run_loop(
             let next_due = uikit::handle_events(env);
             limit_sleep_time(&mut sleep_until, next_due);
 
-            let next_due = core_animation::recomposite_if_necessary(env, false);
-            limit_sleep_time(&mut sleep_until, next_due);
+            if !env.options.legacy_frame_pacing {
+                let next_due = core_animation::recomposite_if_necessary(env, false);
+                limit_sleep_time(&mut sleep_until, next_due);
+            }
         }
 
         assert!(timers_tmp.is_empty());
@@ -440,6 +458,13 @@ pub fn run_run_loop(
 
         if is_main_run_loop {
             media_player::handle_players(env);
+            // Run timers first: one may have presented a fresh EAGL frame and
+            // postponed periodic composition. Don't redraw stale pixels just
+            // before a timer gets the chance to update them.
+            if env.options.legacy_frame_pacing {
+                let next_due = core_animation::recomposite_if_necessary(env, false);
+                limit_sleep_time(&mut sleep_until, next_due);
+            }
         }
 
         // Unfortunately, touchHLE has to poll for certain things repeatedly;
@@ -457,7 +482,23 @@ pub fn run_run_loop(
         // or until the next scheduled event, whichever is sooner. iPhone OS
         // apps can't do more than 60fps so this should be fine.
         let limit = Duration::from_millis(1000 / 60);
-        env.sleep(sleep_until.map_or(limit, |i| i.duration_since(Instant::now()).min(limit)));
+        let now = Instant::now();
+        let ordinary_wait = sleep_until.map_or(limit, |i| i.saturating_duration_since(now).min(limit));
+        let wait = cf_deadline.map_or(ordinary_wait, |deadline| {
+            crate::frame_timing::bounded_wait(ordinary_wait, deadline, now)
+        });
+        if wait < ordinary_wait {
+            crate::diagnostics::count("cf_wait_clamped");
+        }
+        // If a finite CF activation has already used up its time budget, do
+        // not impose another scheduler sleep. It has already processed events.
+        if cf_deadline.is_some_and(|deadline| deadline <= now) {
+            break;
+        }
+        env.sleep(wait);
+        if cf_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            break;
+        }
 
         if single_iteration {
             break;

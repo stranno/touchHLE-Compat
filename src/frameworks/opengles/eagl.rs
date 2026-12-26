@@ -270,6 +270,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     // The presented frame should be displayed ASAP, but the next one must be
     // delayed, so this needs to be checked before returning.
     let sleep_for = limit_framerate(&mut env.objc.borrow_mut::<EAGLContextHostObject>(this).next_frame_due, &env.options);
+    let sleep_deadline = sleep_for.and_then(|duration| Instant::now().checked_add(duration));
+    let pacing = env.options.legacy_frame_pacing;
 
     if env.options.print_fps {
         env
@@ -337,9 +339,7 @@ pub const CLASSES: ClassExports = objc_classes! {
                 fullscreen_layer,
                 renderbuffer,
             );
-            if let Some(sleep_for) = sleep_for {
-                env.sleep(sleep_for);
-            }
+            finish_present_wait(env, sleep_for, sleep_deadline, pacing);
             return true;
         }
 
@@ -371,11 +371,14 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
         present_pixels(env, drawable, pixels_vec, width, height);
         crate::diagnostics::time_end("readback_total", diag_start);
+        if pacing && env.current_thread == 0 {
+            // Present the newly copied frame immediately. UIKit overlays still
+            // require composition; do not take the fullscreen shortcut over them.
+            let _ = crate::frameworks::core_animation::recomposite_if_necessary(env, true);
+        }
     }
 
-    if let Some(sleep_for) = sleep_for {
-        env.sleep(sleep_for);
-    }
+    finish_present_wait(env, sleep_for, sleep_deadline, pacing);
 
     true
 }
@@ -383,6 +386,18 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Charge time already spent in readback/composition against the pacing wait.
+fn finish_present_wait(env: &mut Environment, old_wait: Option<Duration>, deadline: Option<Instant>, pacing: bool) {
+    if pacing {
+        if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() { env.sleep(remaining); }
+        }
+    } else if let Some(wait) = old_wait {
+        env.sleep(wait);
+    }
+}
 
 /// Implement framerate limiting.
 ///
