@@ -1,7 +1,8 @@
 name: touchHLE compatibility diagnostic
 
-# A pushed diagnostic commit builds both targets once. Manual retries can select
-# one target. No tag/create/PR builds on this private testing branch.
+# A pushed diagnostic commit builds both targets once unless its commit message
+# contains [android-only] or [windows-only]. Manual retries can select one target.
+# No tag/create/PR builds on this testing branch.
 on:
   push:
     branches: [legacy-compat-diag]
@@ -25,7 +26,7 @@ env:
 
 jobs:
   windows:
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'windows'
+    if: (github.event_name == 'push' && !contains(github.event.head_commit.message, '[android-only]')) || inputs.platform == 'both' || inputs.platform == 'windows'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -81,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   android:
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'android'
+    if: (github.event_name == 'push' && !contains(github.event.head_commit.message, '[windows-only]')) || inputs.platform == 'both' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -154,6 +155,13 @@ jobs:
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
           printf 'ANDROID_NDK_ROOT=%s/ndk/25.2.9519653\n' "$sdk_root" >> "$GITHUB_ENV"
           printf 'sdk.dir=%s\n' "$sdk_root" > android/local.properties
+      - name: Exclude unused SDL project Gradle wrapper
+        # touchHLE invokes a pinned Gradle distribution directly, not gradlew.
+        # The vendored SDL Android sample wrapper is not used. Exclude its
+        # unrecognized JAR from this temporary checkout; retain validation for
+        # any other wrapper rather than disabling the security check globally.
+        shell: bash
+        run: rm -f vendor/SDL/android-project/gradle/wrapper/gradle-wrapper.jar
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
