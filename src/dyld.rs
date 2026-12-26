@@ -691,14 +691,13 @@ impl Dyld {
             }
             Self::SVC_THREAD_EXIT | Self::SVC_RETURN_TO_HOST => unreachable!(), // don't handle here
             Self::SVC_LINKED_FUNCTIONS_BASE.. => {
-                let f = self.linked_host_functions.get(
-                    ((svc & !Self::SVC_LAZY_LINK_RET_FLAG) - Self::SVC_LINKED_FUNCTIONS_BASE)
-                        as usize,
-                );
+                let index = ((svc & !Self::SVC_LAZY_LINK_RET_FLAG)
+                    - Self::SVC_LINKED_FUNCTIONS_BASE) as usize;
+                let f = self.linked_host_functions.get(index);
                 let Some(&(symbol, f)) = f else {
                     panic!("Unexpected SVC #{svc} at {svc_pc:#x}");
                 };
-                crate::diagnostics::host_call(symbol, svc_pc, cpu.regs()[Cpu::LR]);
+                crate::diagnostics::host_call(index, symbol, svc_pc, || cpu.regs()[Cpu::LR]);
                 log_dbg!("Call to host function, already linked: {}", symbol);
                 Some(f)
             }
@@ -833,7 +832,7 @@ impl Dyld {
                 stub_function_ptr
             );
 
-            crate::diagnostics::host_call(symbol, svc_pc, cpu.regs()[Cpu::LR]);
+            crate::diagnostics::host_call(idx as usize, symbol, svc_pc, || cpu.regs()[Cpu::LR]);
             // Return the host function so that we can call it now that we're
             // done.
             return Some(f);

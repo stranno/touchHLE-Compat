@@ -59,6 +59,7 @@ pub struct Options {
     pub legacy_ui_layout: bool,
     pub legacy_frame_pacing: bool,
     pub legacy_gpu_composition: bool,
+    pub legacy_objc_cache: bool,
     pub legacy_2d_audio: bool,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
@@ -98,6 +99,7 @@ impl Default for Options {
             legacy_ui_layout: false,
             legacy_frame_pacing: false,
             legacy_gpu_composition: false,
+            legacy_objc_cache: false,
             legacy_2d_audio: false,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
@@ -257,6 +259,10 @@ impl Options {
             self.legacy_gpu_composition = true;
         } else if arg == "--no-legacy-gpu-composition" {
             self.legacy_gpu_composition = false;
+        } else if arg == "--legacy-objc-cache" {
+            self.legacy_objc_cache = true;
+        } else if arg == "--no-legacy-objc-cache" {
+            self.legacy_objc_cache = false;
         } else if arg == "--no-compat-trace" {
             self.compat_trace = false;
         } else if arg == "--legacy-2d-audio" {

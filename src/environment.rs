@@ -1651,11 +1651,11 @@ impl Environment {
                 .remaining_ticks
                 .is_none_or(|remaining_ticks| remaining_ticks > 0)
             {
-                let diag_start = crate::diagnostics::time_start();
+                let diag_start = crate::diagnostics::cpu_run_start();
                 let state = self
                     .cpu
                     .run_or_step(&mut self.mem, self.remaining_ticks.as_mut());
-                crate::diagnostics::time_end("dynarmic", diag_start);
+                crate::diagnostics::cpu_run_end(diag_start);
 
                 match self.handle_cpu_state(state) {
                     ThreadNextAction::Continue => {

@@ -11,7 +11,7 @@
 //! - Mike Ash's [objc_msgSend's New Prototype](https://www.mikeash.com/pyblog/objc_msgsends-new-prototype.html)
 //! - Peter Steinberger's [Calling Super at Runtime in Swift](https://steipete.com/posts/calling-super-at-runtime/) explains `objc_msgSendSuper2`
 
-use super::{id, nil, Class, ObjC, IMP, SEL};
+use super::{dispatch_cache, id, nil, Class, ObjC, IMP, SEL};
 use crate::abi::{CallFromHost, GuestRet};
 use crate::environment::ThreadId;
 use crate::libc::pthread::cond::{
@@ -22,7 +22,7 @@ use crate::libc::pthread::mutex::{
     pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_t,
     pthread_mutex_unlock,
 };
-use crate::mem::{guest_size_of, ConstPtr, MutPtr, MutVoidPtr, SafeRead};
+use crate::mem::{guest_size_of, ConstPtr, MutPtr, MutVoidPtr, Ptr, SafeRead};
 use crate::objc::classes::InitializationStatus;
 use crate::Environment;
 use std::any::TypeId;
@@ -156,6 +156,71 @@ fn maybe_initialize_class(env: &mut Environment, receiver: id) {
     }
 }
 
+/// Unlike IMP::clone(), this can safely copy both kinds of resolved target.
+/// The host method is static and the guest function is only a guest address.
+#[derive(Clone, Copy)]
+pub(super) enum DispatchTarget {
+    Host(&'static dyn super::HostIMP),
+    Guest(crate::abi::GuestFunction),
+}
+
+impl From<&IMP> for DispatchTarget {
+    fn from(imp: &IMP) -> Self {
+        match imp {
+            IMP::Host(host_imp) => Self::Host(*host_imp),
+            IMP::Guest(guest_imp) => Self::Guest(*guest_imp),
+        }
+    }
+}
+
+/// Both the cache hit and ordinary superclass walk use this same ABI and
+/// type-checking path. Neither argument registers nor initialization are cached.
+#[inline]
+fn invoke_resolved(
+    env: &mut Environment,
+    target: DispatchTarget,
+    receiver: id,
+    selector: SEL,
+    message_type_info: Option<(TypeId, &'static str)>,
+    tolerate_type_mismatch: bool,
+) {
+    match target {
+        DispatchTarget::Host(host_imp) => {
+            // TODO: do type checks when calling GuestIMPs too.
+            // That requires using Objective-C type strings,
+            // rather than Rust types, and should probably
+            // warn rather than panicking,
+            // because apps might rely on type punning.
+            if let Some((sent_type_id, sent_type_desc)) = message_type_info {
+                let (expected_type_id, expected_type_desc) = host_imp.type_info();
+                if sent_type_id != expected_type_id {
+                    let msg = format!(
+                        "\
+Type mismatch when sending message {} to {:?}!
+- Message has type: {:?} / {}
+- Method expects type: {:?} / {}",
+                        selector.as_str(&env.mem),
+                        receiver,
+                        sent_type_id,
+                        sent_type_desc,
+                        expected_type_id,
+                        expected_type_desc
+                    );
+                    if tolerate_type_mismatch {
+                        log!("Warning: {}", msg);
+                    } else {
+                        panic!("{}", msg);
+                    }
+                }
+            }
+            host_imp.call_from_guest(env)
+        }
+        // We can't create a new stack frame, because that would
+        // interfere with pass-through of stack arguments.
+        DispatchTarget::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+    }
+}
+
 /// The core implementation of `objc_msgSend`, the main function of Objective-C.
 ///
 /// Note that while only two parameters (usually receiver and selector) are
@@ -182,8 +247,8 @@ fn objc_msgSend_inner(
         selector.as_str(&env.mem),
         receiver
     );
-    if crate::diagnostics::enabled() {
-        crate::diagnostics::count("objc_messages");
+    crate::diagnostics::objc_message();
+    if crate::diagnostics::detailed() {
         crate::diagnostics::event(format_args!("objc tid={} receiver={receiver:?} selector={selector:?}", env.current_thread));
     }
     let message_type_info = env.objc.message_type_info.take();
@@ -201,8 +266,34 @@ fn objc_msgSend_inner(
         maybe_initialize_class(env, receiver);
     }
 
-    // Traverse the chain of superclasses to find the method implementation.
+    // Initialization may run guest code and mutate classes, so look up only
+    // afterwards. Detailed tracing continues to use the original full walk.
+    let cache_key = if env.options.legacy_objc_cache && !crate::diagnostics::detailed() {
+        Some(dispatch_cache::Key {
+            class: orig_class.to_bits(),
+            selector: selector.to_bits(),
+            super_call: super2.is_some(),
+        })
+    } else {
+        None
+    };
+    if let Some(key) = cache_key {
+        let target = env.objc.dispatch_cache.get(key);
+        crate::diagnostics::objc_cache_result(target.is_some());
+        if let Some(target) = target {
+            invoke_resolved(
+                env,
+                target,
+                receiver,
+                selector,
+                message_type_info,
+                tolerate_type_mismatch,
+            );
+            return;
+        }
+    }
 
+    // Traverse the chain of superclasses to find the method implementation.
     let mut class = orig_class;
     loop {
         if class == nil {
@@ -252,41 +343,18 @@ fn objc_msgSend_inner(
                 if crate::diagnostics::detailed() {
                     crate::diagnostics::event(format_args!("objc [{name} {}] receiver={receiver:?}", selector.as_str(&env.mem)));
                 }
-                match imp {
-                    IMP::Host(host_imp) => {
-                        // TODO: do type checks when calling GuestIMPs too.
-                        // That requires using Objective-C type strings,
-                        // rather than Rust types, and should probably
-                        // warn rather than panicking,
-                        // because apps might rely on type punning.
-                        if let Some((sent_type_id, sent_type_desc)) = message_type_info {
-                            let (expected_type_id, expected_type_desc) = host_imp.type_info();
-                            if sent_type_id != expected_type_id {
-                                let msg = format!(
-                                    "\
-Type mismatch when sending message {} to {:?}!
-- Message has type: {:?} / {}
-- Method expects type: {:?} / {}",
-                                    selector.as_str(&env.mem),
-                                    receiver,
-                                    sent_type_id,
-                                    sent_type_desc,
-                                    expected_type_id,
-                                    expected_type_desc
-                                );
-                                if tolerate_type_mismatch {
-                                    log!("Warning: {}", msg);
-                                } else {
-                                    panic!("{}", msg);
-                                }
-                            }
-                        }
-                        host_imp.call_from_guest(env)
-                    }
-                    // We can't create a new stack frame, because that would
-                    // interfere with pass-through of stack arguments.
-                    IMP::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+                let target = DispatchTarget::from(imp);
+                if let Some(key) = cache_key {
+                    env.objc.dispatch_cache.insert(key, target);
                 }
+                invoke_resolved(
+                    env,
+                    target,
+                    receiver,
+                    selector,
+                    message_type_info,
+                    tolerate_type_mismatch,
+                );
                 return;
             } else {
                 class = superclass;

@@ -217,6 +217,9 @@ impl super::ObjC {
         mem: &mut Mem,
     ) -> id {
         let size = guest_size_of::<objc_object>();
+        if host_object.as_any().is::<ClassHostObject>() {
+            self.dispatch_cache.invalidate();
+        }
         self.alloc_object_inner(isa, size, host_object, mem, None)
     }
 
@@ -228,6 +231,7 @@ impl super::ObjC {
         host_object: Box<dyn AnyHostObject>,
     ) {
         assert!(!self.objects.contains_key(&guest_object));
+        self.dispatch_cache.invalidate();
         self.objects.insert(
             guest_object,
             HostObjectEntry {
@@ -265,6 +269,12 @@ impl super::ObjC {
     /// Get a reference to a host object and downcast it. Panics if there is
     /// no such object, or if downcasting fails.
     pub fn borrow_mut<T: AnyHostObject + 'static>(&mut self, object: id) -> &mut T {
+        // Central invalidation covers method replacement, category registration,
+        // superclass changes, and even future mutable class operations. Ordinary
+        // instance mutation does not invalidate class method resolution.
+        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<ClassHostObject>() {
+            self.dispatch_cache.invalidate();
+        }
         // Rust's borrow checker struggles with loops like this which descend
         // through a data structure with a mutable borrow. The unsafe code is
         // used to bypass the borrow checker.
@@ -369,6 +379,9 @@ impl super::ObjC {
             );
         }
 
+        if host_object.as_any().is::<ClassHostObject>() {
+            self.dispatch_cache.invalidate();
+        }
         std::mem::drop(host_object);
 
         mem.free(object.cast());

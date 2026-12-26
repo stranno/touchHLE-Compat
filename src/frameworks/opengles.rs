@@ -27,15 +27,19 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 #[derive(Default)]
 pub struct State {
     /// Current EAGLContext for each thread
-    current_ctxs: std::collections::HashMap<crate::ThreadId, Option<crate::objc::id>>,
+    // Thread IDs are dense indices into Environment::threads. Avoid hashing
+    // them on every guest OpenGL ES operation.
+    current_ctxs: Vec<Option<crate::objc::id>>,
     strings_cache: std::collections::HashMap<GLenum, ConstPtr<u8>>,
     // Do not unintentionally merge otherwise independent guest sharegroups.
     compositor_share_attempted: bool,
 }
 impl State {
     fn current_ctx_for_thread(&mut self, thread: crate::ThreadId) -> &mut Option<crate::objc::id> {
-        self.current_ctxs.entry(thread).or_insert(None);
-        self.current_ctxs.get_mut(&thread).unwrap()
+        if self.current_ctxs.len() <= thread {
+            self.current_ctxs.resize(thread + 1, None);
+        }
+        &mut self.current_ctxs[thread]
     }
 }
 

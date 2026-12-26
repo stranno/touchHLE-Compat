@@ -260,8 +260,9 @@ Other options:
 
     --compat-summary
         Keep periodic frame, CPU, timer, audio and graphics counters without
-        formatting a history entry for each Objective-C or HLE call. Also
-        enables compatibility diagnostics. Use --compat-trace to restore
+        formatting a history entry for each Objective-C or HLE call. Dynarmic
+        entry counts remain exact; dynarmic_sampled times are a 1-in-32 sample.
+        Also enables compatibility diagnostics. Use --compat-trace to restore
         full history, or --no-compat-trace to turn diagnostics off.
 
     --legacy-ui-layout / --no-legacy-ui-layout
@@ -281,6 +282,12 @@ Other options:
         textures. Keep UIKit overlays. Fall back to RAM readback if context
         sharing or copying fails. Disabled by default except in the per-app
         compatibility profile; the negative option permits A/B testing.
+
+    --legacy-objc-cache / --no-legacy-objc-cache
+        Cache successful Objective-C method resolution by class, selector and
+        dispatch kind, without changing method invocation or initialization.
+        Class mutations invalidate the cache; detailed tracing bypasses it.
+        Disabled by default except in the per-app compatibility profile.
 
     --legacy-2d-audio / --no-legacy-2d-audio
         Bypass OpenAL spatial attenuation for legacy apps with inaudible

@@ -340,7 +340,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         assert!(parse_result == Ok(true));
     }
 
-    diagnostics::start(options.compat_trace, options.compat_trace_detailed, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={} detailed={} legacy_ui_layout={} legacy_frame_pacing={} legacy_gpu_composition={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access, options.compat_trace_detailed, options.legacy_ui_layout, options.legacy_frame_pacing, options.legacy_gpu_composition));
+    diagnostics::start(options.compat_trace, options.compat_trace_detailed, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={} detailed={} legacy_ui_layout={} legacy_frame_pacing={} legacy_gpu_composition={} legacy_objc_cache={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access, options.compat_trace_detailed, options.legacy_ui_layout, options.legacy_frame_pacing, options.legacy_gpu_composition, options.legacy_objc_cache));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Environment::new(bundle, fs, options.clone(), app_args.unwrap_or_default())
     }));

@@ -5,7 +5,7 @@
  */
 //! Opt-in, bounded compatibility tracing. No guest state changes or extra GL/AL
 //! queries. Host scopes are elapsed wall time and may overlap (or yield).
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Arguments, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +75,8 @@ struct Trace {
     interval: Instant,
     previous_process_cpu: Option<f64>,
     calls: HashMap<&'static str, u64>,
+    // SVC slot indices are dense and stable for the lifetime of a Dyld.
+    indexed_calls: Vec<Option<(&'static str, u64)>>,
     counts: HashMap<&'static str, u64>,
     times: HashMap<&'static str, (u64, Duration)>,
     notes: HashMap<&'static str, usize>,
@@ -88,7 +90,7 @@ impl Trace {
     fn new() -> Self {
         Self {
             interval: Instant::now(), previous_process_cpu: process_cpu(),
-            calls: HashMap::new(), counts: HashMap::new(), times: HashMap::new(),
+            calls: HashMap::new(), indexed_calls: Vec::new(), counts: HashMap::new(), times: HashMap::new(),
             notes: HashMap::new(), cf_requested_ms: 0.0, recent: Ring::default(), lifetime: Ring::default(),
             guest: Cadence::default(), swap: Cadence::default(),
         }
@@ -96,6 +98,12 @@ impl Trace {
 }
 thread_local! {
     static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+    // These are updated for virtually every guest/host dispatch. Don't borrow
+    // Trace or hash a string just to increment a hot counter.
+    static OBJC_MESSAGES: Cell<u64> = const { Cell::new(0) };
+    static OBJC_CACHE_HITS: Cell<u64> = const { Cell::new(0) };
+    static OBJC_CACHE_MISSES: Cell<u64> = const { Cell::new(0) };
+    static CPU_RUNS: Cell<u64> = const { Cell::new(0) };
 }
 
 #[inline]
@@ -119,6 +127,10 @@ pub fn start(active: bool, detailed: bool, config: Arguments<'_>) {
     DETAILED.store(detailed, Ordering::Relaxed);
     ENABLED.store(active, Ordering::Relaxed);
     TRACE.with(|state| *state.borrow_mut() = active.then(Trace::new));
+    OBJC_MESSAGES.set(0);
+    OBJC_CACHE_HITS.set(0);
+    OBJC_CACHE_MISSES.set(0);
+    CPU_RUNS.set(0);
     if active { log!("COMPAT start {config}"); }
 }
 
@@ -137,11 +149,69 @@ pub fn note(key: &'static str, args: Arguments<'_>) {
     });
 }
 
-pub fn host_call(symbol: &'static str, pc: u32, lr: u32) {
+/// Count a call by its linked SVC index, deferring string hashing and the
+/// aggregation of duplicate symbols until reporting. Fetch the guest LR only
+/// when recording detailed history, not on every normal HLE call.
+pub fn host_call(index: usize, symbol: &'static str, pc: u32, lr: impl FnOnce() -> u32) {
     with_trace(|t| {
-        *t.calls.entry(symbol).or_default() += 1;
-        if detailed() { t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}")); }
+        if t.indexed_calls.len() <= index {
+            t.indexed_calls.resize(index + 1, None);
+        }
+        let entry = t.indexed_calls[index].get_or_insert((symbol, 0));
+        if std::ptr::eq(entry.0, symbol) {
+            entry.1 += 1;
+        } else {
+            // Defensive path if a different Dyld reuses the same index.
+            *t.calls.entry(symbol).or_default() += 1;
+        }
+        if detailed() {
+            let lr = lr();
+            t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}"));
+        }
     });
+}
+
+#[inline]
+pub fn objc_message() {
+    if enabled() {
+        OBJC_MESSAGES.set(OBJC_MESSAGES.get() + 1);
+    }
+}
+
+#[inline]
+pub fn objc_cache_result(hit: bool) {
+    if enabled() {
+        if hit {
+            OBJC_CACHE_HITS.set(OBJC_CACHE_HITS.get() + 1);
+        } else {
+            OBJC_CACHE_MISSES.set(OBJC_CACHE_MISSES.get() + 1);
+        }
+    }
+}
+
+/// Keep exact Dynarmic entry counts. In summary mode only measure one in
+/// every 32 entries, rotating the sample position to reduce periodic bias.
+/// Full history mode still times every entry, as before.
+#[inline]
+pub fn cpu_run_start() -> Option<Instant> {
+    if !enabled() {
+        return None;
+    }
+    let seq = CPU_RUNS.get();
+    CPU_RUNS.set(seq + 1);
+    if DETAILED.load(Ordering::Relaxed) || (seq & 31) == ((seq >> 5) & 31) {
+        Some(Instant::now())
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn cpu_run_end(start: Option<Instant>) {
+    if start.is_some() {
+        let key = if detailed() { "dynarmic" } else { "dynarmic_sampled" };
+        time_end(key, start);
+    }
 }
 
 pub fn count(key: &'static str) { with_trace(|t| *t.counts.entry(key).or_default() += 1); }
@@ -196,6 +266,16 @@ fn report(t: &mut Trace, force: bool) {
     t.guest.report("guest_submit", seconds);
     t.swap.report("host_swap", seconds);
     let mut counters: Vec<_> = t.counts.drain().collect();
+    for (name, value) in [
+        ("objc_messages", OBJC_MESSAGES.replace(0)),
+        ("objc_cache_hit", OBJC_CACHE_HITS.replace(0)),
+        ("objc_cache_miss", OBJC_CACHE_MISSES.replace(0)),
+        ("dynarmic_runs", CPU_RUNS.replace(0)),
+    ] {
+        if value != 0 {
+            counters.push((name, value));
+        }
+    }
     counters.sort_unstable_by_key(|(name, _)| *name);
     log!("COMPAT counts {counters:?} cf_requested_ms={:.3}", t.cf_requested_ms);
     t.cf_requested_ms = 0.0;
@@ -206,6 +286,11 @@ fn report(t: &mut Trace, force: bool) {
         let _ = write!(time_line, " {name}={:.3}ms/{n}", duration.as_secs_f64() * 1000.0);
     }
     log!("COMPAT elapsed_scopes (not exclusive):{time_line}");
+    for (symbol, count) in t.indexed_calls.iter_mut().flatten() {
+        if *count != 0 {
+            *t.calls.entry(*symbol).or_default() += std::mem::take(count);
+        }
+    }
     let mut calls: Vec<_> = t.calls.drain().collect();
     calls.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     calls.truncate(20);

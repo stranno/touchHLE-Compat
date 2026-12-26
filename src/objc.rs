@@ -24,6 +24,7 @@ use crate::MutexId;
 use std::collections::HashMap;
 
 mod classes;
+mod dispatch_cache;
 mod messages;
 mod methods;
 mod objects;
@@ -78,6 +79,9 @@ pub struct ObjC {
     /// Look at the `isa` to get the metaclass for a class.
     classes: HashMap<String, Class>,
 
+    /// A bounded cache of successfully resolved dispatch targets.
+    dispatch_cache: dispatch_cache::Cache<messages::DispatchTarget>,
+
     /// Mutexes used in @synchronized blocks (objc_sync_enter/exit).
     sync_mutexes: HashMap<id, MutexId>,
 
@@ -96,6 +100,7 @@ impl ObjC {
             selectors: HashMap::new(),
             objects: HashMap::new(),
             classes: HashMap::new(),
+            dispatch_cache: dispatch_cache::Cache::new(),
             sync_mutexes: HashMap::new(),
             initializer_threads: HashMap::new(),
             message_type_info: None,

@@ -129,6 +129,11 @@ jobs:
       - name: Test legacy audio conversions on host
         shell: bash
         run: bash dev-scripts/test-gsm-wav.sh
+      - name: Test Objective-C dispatch cache on host
+        shell: bash
+        run: |
+          rustc --edition=2021 --test src/objc/dispatch_cache.rs -o "$RUNNER_TEMP/touchhle-dispatch-cache-test"
+          "$RUNNER_TEMP/touchhle-dispatch-cache-test"
       - uses: Swatinem/rust-cache@v2
         with:
           key: compat-android-arm64-release

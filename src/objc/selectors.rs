@@ -60,6 +60,11 @@ impl GuestRet for SEL {
 }
 
 impl SEL {
+    /// Opaque selector identity, for the method dispatch cache.
+    pub(super) fn to_bits(self) -> u32 {
+        self.0.to_bits()
+    }
+
     pub fn as_str(self, mem: &Mem) -> &str {
         // selectors are probably always UTF-8 but this hasn't been verified
         mem.cstr_at_utf8(self.0).unwrap()
