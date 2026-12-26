@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Target to build
+        description: Target to build (telegram tests notifications without compiling)
         type: choice
-        options: [both, windows, android]
+        options: [both, windows, android, telegram]
         default: both
 
 permissions:
@@ -103,19 +103,23 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$DEBUG_KEYSTORE_B64" ]; then
-            echo "::error::Missing TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64; refusing to generate an incompatible signing key."
+            echo "::error::Missing TOUCHHLE_DIAG_DEBUG_KEYSTORE_B64; refusing to publish an APK without the persistent signing key."
             exit 1
           fi
           umask 077
-          mkdir -p "$HOME/.android"
-          keystore="$HOME/.android/debug.keystore"
+          keydir="$(mktemp -d "$RUNNER_TEMP/touchhle-signing.XXXXXXXX")"
+          keystore="$keydir/diagnostic.keystore"
+          printf 'TOUCHHLE_DIAG_KEYSTORE_PATH=%s\n' "$keystore" >> "$GITHUB_ENV"
           printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$keystore"
           chmod 600 "$keystore"
           test -s "$keystore"
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
+          # Ensure the private key is usable with the standard debug key password.
+          keytool -certreq -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey -file "$keydir/key-check.csr"
+          rm -f -- "$keydir/key-check.csr"
           fingerprint="$(keytool -exportcert -keystore "$keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
           [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
-          echo "EXPECTED_DEBUG_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+          printf 'EXPECTED_DEBUG_CERT_SHA256=%s\n' "$fingerprint" >> "$GITHUB_ENV"
           echo "Persistent signing certificate SHA-256: $fingerprint"
       - name: Prepare Rust
         run: |
@@ -197,9 +201,30 @@ jobs:
           CMAKE: ${{ github.workspace }}/vendor/cmake/bin/cmake
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
+          test -s "$TOUCHHLE_DIAG_KEYSTORE_PATH"
+          fingerprint="$(keytool -exportcert -keystore "$TOUCHHLE_DIAG_KEYSTORE_PATH" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          if [ "$fingerprint" != "$EXPECTED_DEBUG_CERT_SHA256" ]; then
+            echo "::error::Persistent diagnostic signing key changed before compilation."
+            exit 1
+          fi
           gradle assembleRelease --no-daemon 2>&1 | tee ../touchHLE-android-build.log
-          cp app/build/outputs/apk/release/app-release.apk ../touchHLE-Compat-Android-arm64.apk
+          test -s app/build/outputs/apk/release/app-release.apk
+      - name: Sign final APK with persistent diagnostic key
+        # The Android toolchain can choose its own debug key regardless of
+        # ~/.android/debug.keystore. Sign the completed APK explicitly; the
+        # SDK's apksigner strips prior signatures when signing.
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" sign \
+            --ks "$TOUCHHLE_DIAG_KEYSTORE_PATH" \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out touchHLE-Compat-Android-arm64.apk \
+            android/app/build/outputs/apk/release/app-release.apk
+          test -s touchHLE-Compat-Android-arm64.apk
       - name: Verify APK contents and signature
         shell: bash
         run: |
@@ -229,6 +254,13 @@ jobs:
           name: touchHLE-Compat-Android-build-log
           path: touchHLE-android-build.log
           if-no-files-found: ignore
+      - name: Remove temporary signing key
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${TOUCHHLE_DIAG_KEYSTORE_PATH:-}" ]; then
+            rm -f -- "$TOUCHHLE_DIAG_KEYSTORE_PATH"
+          fi
 
   notify:
     name: Telegram build notification
@@ -247,6 +279,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           ANDROID_RESULT: ${{ needs.android.result }}
+          NOTIFY_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.platform == 'telegram' }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -275,6 +308,8 @@ jobs:
                       "⚠ Build incomplete" if "cancelled" in results else
                       "✅ Build completed" if "success" in results else
                       "⏭ Build skipped")
+          if os.environ.get("NOTIFY_TEST", "").lower() == "true":
+              headline = "🧪 Telegram notification test (no compilation)"
           run_url = (f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'
                      f'/actions/runs/{os.environ["GITHUB_RUN_ID"]}')
           message = "\n".join((
@@ -304,8 +339,27 @@ jobs:
               hint = {
                   400: "Check TELEGRAM_CHAT_ID and the bot's access to the chat.",
                   401: "Check TELEGRAM_BOT_TOKEN.",
-                  403: "Check whether the bot can post in the chat.",
+                  403: "Use the destination chat ID, not the bot username, and grant the bot permission to post.",
               }.get(error.code, "Check the Telegram service.")
+              # Map known API descriptions to fixed messages instead of logging
+              # the raw response, which could contain private identifiers.
+              try:
+                  description = str(json.load(error).get("description", "")).lower()
+              except (OSError, ValueError, AttributeError):
+                  description = ""
+              for fragment, explanation in (
+                  ("bot can't send messages to bots", "The destination is a bot. Use the actual channel or your numeric private chat ID."),
+                  ("bot can't initiate conversation", "Open a private conversation with the bot and press Start first."),
+                  ("bot was blocked", "Unblock the bot and press Start."),
+                  ("bot is not a member", "Add the bot to the destination channel/group and allow it to post."),
+                  ("bot was kicked", "Add the bot back to the destination channel/group."),
+                  ("not enough rights", "Grant the bot permission to send messages (Post Messages for a channel)."),
+                  ("chat not found", "Check the destination chat ID and whether the bot can access it."),
+                  ("user is deactivated", "The destination user account is unavailable."),
+              ):
+                  if fragment in description:
+                      hint = explanation
+                      break
               print(f"::warning::Telegram notification failed (HTTP {error.code}). {hint}")
               sys.exit(1)
           except (OSError, ValueError):
