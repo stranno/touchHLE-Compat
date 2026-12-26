@@ -178,8 +178,12 @@ impl Cpu {
 
     pub fn enable_aot_profile(&mut self) {
         match aot_bridge::self_test() {
-            Ok(()) => log!("AOT_BRIDGE synthetic ABI v1 self-test PASS; guest dispatch disabled"),
-            Err(e) => log!("AOT_BRIDGE synthetic ABI v1 self-test FAIL: {e}; guest dispatch disabled"),
+            Ok(()) => {
+                log!("AOT_BRIDGE synthetic ABI v1 self-test PASS; guest dispatch disabled");
+            }
+            Err(e) => {
+                log!("AOT_BRIDGE synthetic ABI v1 self-test FAIL: {e}; guest dispatch disabled");
+            }
         }
         log!("AOT_PROFILE_BEGIN v=1 sampling=1/16 cumulative=true");
         self.aot_profile = Some(Box::new(aot_profile::EntryProfile::new()));
