@@ -7,6 +7,7 @@
  * has a different license. Please see vendor/SDL/LICENSE.txt for details.
  */
 import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
+import java.nio.file.Files
 
 plugins {
     id("com.android.application") version("8.10.1")
@@ -176,4 +177,23 @@ dependencies {
     implementation(fileTree("libs") {
         include("*.jar")
     })
+}
+
+// rust-sdl2's bundled Android build copies its libraries into the profile's
+// deps directory as well as the profile root. Recent Cargo versions may not
+// create deps before the dependency's build script runs (especially on a
+// clean cross-build). Prepare it before invoking cargo-ndk, for either profile.
+val cargoTargetRoot = rootProject.projectDir.parentFile.toPath()
+    .resolve(System.getenv("CARGO_TARGET_DIR") ?: "target")
+
+tasks.configureEach {
+    if (name == "buildCargoNdkDebug" || name == "buildCargoNdkRelease") {
+        val profile = if (name.endsWith("Release")) "release" else "debug"
+        val depsDir = cargoTargetRoot.resolve("aarch64-linux-android")
+            .resolve(profile).resolve("deps")
+        doFirst {
+            Files.createDirectories(depsDir)
+            logger.lifecycle("Prepared Cargo dependency directory: $depsDir")
+        }
+    }
 }

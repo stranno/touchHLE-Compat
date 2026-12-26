@@ -103,6 +103,7 @@ jobs:
           # Avoid restoring cross-target native CMake outputs with stale paths.
           cache-targets: false
           cache-bin: true
+          cache-on-failure: true
       - name: Install cargo-ndk if absent
         shell: bash
         run: |
