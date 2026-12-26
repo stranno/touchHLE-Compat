@@ -11,6 +11,7 @@
 //! For the moment, only ARMv6 has been tested.
 
 mod aot_bridge;
+mod aot_memtest;
 mod aot_profile;
 
 use crate::abi::GuestFunction;
@@ -18,6 +19,11 @@ use crate::mem::{ConstPtr, GuestUSize, Mem, MutPtr, Ptr, SafeRead, SafeWrite};
 
 // Import functions from C++
 use touchHLE_dynarmic_wrapper::*;
+
+/// Optional original synthetic differential test; does not touch the app CPU.
+pub(crate) fn run_aot_memory_self_test() -> Result<(), String> {
+    aot_memtest::run()
+}
 
 type VAddr = u32;
 pub type CpuContext = touchHLE_DynarmicContext;

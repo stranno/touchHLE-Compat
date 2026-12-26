@@ -16,7 +16,11 @@ pub fn main() {
     rerun_if_changed(Path::new("src/cpu/aot_abi.h"));
     rerun_if_changed(Path::new("src/cpu/aot_ops.h"));
     rerun_if_changed(Path::new("src/cpu/aot_fixture.c"));
-    cc::Build::new().file("src/cpu/aot_fixture.c").compile("touchhle_aot_fixture");
+    rerun_if_changed(Path::new("src/cpu/aot_mem_fixture.c"));
+    cc::Build::new()
+        .file("src/cpu/aot_fixture.c")
+        .file("src/cpu/aot_mem_fixture.c")
+        .compile("touchhle_aot_fixture");
 
     // Decoder-only libgsm, statically linked on every host including Android.
     // WAV49 enables the Microsoft GSM-in-WAV two-frame packing.

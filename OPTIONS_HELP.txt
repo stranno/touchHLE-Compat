@@ -253,6 +253,12 @@ Other options:
         argc/argv) rather than processed by touchHLE. This option can't be used
         via touchHLE_options.txt or touchHLE_default_options.txt.
 
+    --aot-memory-test / --no-aot-memory-test
+        Run an isolated original Thumb memory fixture through AOT and Dynarmic
+        in callback and direct-memory modes before app initialization. Compare
+        registers, CPSR and RAM at budget, fallback and resume boundaries.
+        Disabled by default; real guest execution remains Dynarmic-only.
+
     --aot-profile / --no-aot-profile
         Experimental AOT analysis only. Sample Dynarmic run entry PCs and ARM/
         Thumb mode (about one in 16), log cumulative snapshots every 3 seconds

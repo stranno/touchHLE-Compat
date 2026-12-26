@@ -82,6 +82,48 @@ static inline uint32_t aot_alu(AotState *s, enum AotAlu op, uint32_t a,
     return r;
 }
 
+enum AotShift { AOT_LSL, AOT_LSR, AOT_ASR, AOT_ROR };
+
+/* Thumb flag-setting shifts. All C shifts have a count below 32.
+ * Amount zero preserves carry; V and all other CPSR bits remain unchanged.
+ */
+static inline uint32_t aot_shift(AotState *s, enum AotShift op,
+                                 uint32_t value, unsigned amount) {
+    uint32_t result = value, carry = (s->cpsr & AOT_C) != 0;
+    if (amount) {
+        switch (op) {
+        case AOT_LSL:
+            carry = amount <= 32 ? (value >> (32 - amount)) & 1u : 0u;
+            result = amount < 32 ? value << amount : 0u;
+            break;
+        case AOT_LSR:
+            carry = amount <= 32 ? (value >> (amount - 1)) & 1u : 0u;
+            result = amount < 32 ? value >> amount : 0u;
+            break;
+        case AOT_ASR:
+            if (amount >= 32) {
+                carry = value >> 31;
+                result = carry ? UINT32_MAX : 0u;
+            } else {
+                carry = (value >> (amount - 1)) & 1u;
+                result = value >> amount;
+                if (value & AOT_N) result |= UINT32_MAX << (32 - amount);
+            }
+            break;
+        case AOT_ROR: {
+            unsigned n = amount & 31u;
+            if (n) result = (value >> n) | (value << (32 - n));
+            carry = result >> 31;
+            break;
+        }
+        }
+    }
+    s->cpsr = (s->cpsr & ~(AOT_N | AOT_Z | AOT_C)) |
+              (result & AOT_N) | (result == 0 ? AOT_Z : 0) |
+              (carry ? AOT_C : 0);
+    return result;
+}
+
 static inline int aot_read32(const AotMemory *m, uint32_t address, uint32_t *value) {
     return !(address & 3u) && m && m->read32 &&
         m->read32(m->context, address, value) == 1;

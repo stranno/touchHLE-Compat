@@ -54,6 +54,7 @@ pub struct Options {
     pub preferred_languages: Option<Vec<String>>,
     pub headless: bool,
     pub print_fps: bool,
+    pub aot_memory_test: bool,
     pub aot_profile: bool,
     pub compat_trace: bool,
     pub compat_trace_detailed: bool,
@@ -95,6 +96,7 @@ impl Default for Options {
             preferred_languages: None,
             headless: false,
             print_fps: false,
+            aot_memory_test: false,
             aot_profile: false,
             compat_trace: false,
             compat_trace_detailed: true,
@@ -243,6 +245,10 @@ impl Options {
             self.headless = true;
             // Can't show the dialog box when headless!
             self.popup_errors = false;
+        } else if arg == "--aot-memory-test" {
+            self.aot_memory_test = true;
+        } else if arg == "--no-aot-memory-test" {
+            self.aot_memory_test = false;
         } else if arg == "--aot-profile" {
             self.aot_profile = true;
         } else if arg == "--no-aot-profile" {

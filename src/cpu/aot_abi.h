@@ -33,7 +33,10 @@ typedef struct AotState {
 /* All addresses are guest virtual addresses. Return 1 on success, 0 on
  * failure; failure must not change memory or produce guest-visible effects.
  * Normal aligned RAM accesses only; return 0 for MMIO/traps/watchpoints or
- * anything requiring the original engine. No native guest pointer casts.
+ * anything requiring the original engine. Successful reads must be side-
+ * effect-free (multiple reads may be staged before a POP commits registers;
+ * a narrow load may read its enclosing word only if the entire word is safe).
+ * No native guest pointer casts. Multi-word stores are not atomic in ABI v1.
  */
 typedef struct AotMemory {
     void *context;

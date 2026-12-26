@@ -340,6 +340,22 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         assert!(parse_result == Ok(true));
     }
 
+    if options.aot_memory_test {
+        // Before app Mem/CPU initialization; do not contaminate frame profiling.
+        // A recoverable Rust panic must not prevent ordinary emulation.
+        log!("AOT_MEMORY starting isolated differential test; live guest dispatch disabled");
+        match std::panic::catch_unwind(cpu::run_aot_memory_self_test) {
+            Ok(Ok(())) => {
+                log!("AOT_MEMORY self-test PASS; live guest dispatch disabled");
+            }
+            Ok(Err(err)) => {
+                log!("AOT_MEMORY self-test FAIL: {err}; live guest dispatch disabled");
+            }
+            Err(_) => {
+                log!("AOT_MEMORY self-test PANIC; live guest dispatch disabled");
+            }
+        }
+    }
     diagnostics::start(options.compat_trace, options.compat_trace_detailed, format_args!("app={app_id} fps_limit={:?} scale_hack={} force_composition={} direct_memory_access={} detailed={} legacy_ui_layout={} legacy_frame_pacing={} legacy_gpu_composition={} legacy_objc_cache={}", options.fps_limit, options.scale_hack, options.force_composition, options.direct_memory_access, options.compat_trace_detailed, options.legacy_ui_layout, options.legacy_frame_pacing, options.legacy_gpu_composition, options.legacy_objc_cache));
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Environment::new(bundle, fs, options.clone(), app_args.unwrap_or_default())
