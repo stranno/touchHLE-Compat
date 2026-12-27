@@ -6,7 +6,7 @@
 //! `stdlib.h`
 
 use crate::abi::{CallFromHost, GuestFunction};
-use crate::dyld::{export_c_func, export_c_func_aliased, FunctionExports};
+use crate::dyld::{export_c_func, export_c_func_aliased, ConstantExports, FunctionExports, HostConstant};
 use crate::fs::{resolve_path, GuestPath};
 use crate::libc::clocale::{setlocale, LC_CTYPE};
 use crate::libc::errno::{set_errno, EINVAL};
@@ -25,7 +25,49 @@ pub struct State {
     random: u32,
     arc4random: u32,
     fcvt_buf: Option<MutPtr<u8>>,
+    // Process-wide guest globals, not a separate allocation per relocation.
+    stack_chk_guard: Option<ConstVoidPtr>,
+    mb_cur_max: Option<ConstVoidPtr>,
 }
+
+fn get_stack_chk_guard(env: &mut Environment) -> ConstVoidPtr {
+    if let Some(ptr) = env.libc_state.stdlib.stack_chk_guard {
+        return ptr;
+    }
+    // Darwin ARM32's guard is a pointer-sized (32-bit) scalar. The uuid
+    // dependency already uses the OS random source; the first four bytes
+    // are not UUID version/variant bits. Never use an unresolved/null or
+    // predictable guard. Keep its value out of the compatibility log.
+    let guard = loop {
+        let random = uuid::Uuid::new_v4();
+        let value = u32::from_le_bytes(random.as_bytes()[..4].try_into().unwrap());
+        if value != 0 { break value; }
+    };
+    let ptr: ConstVoidPtr = env.mem.alloc_and_write(guard).cast_void().cast_const();
+    env.libc_state.stdlib.stack_chk_guard = Some(ptr);
+    ptr
+}
+
+fn __stack_chk_fail(_env: &mut Environment) {
+    // A real failed guest canary is fatal. Do not mask stack corruption.
+    panic!("Guest stack protector detected a corrupted stack frame");
+}
+
+fn get_mb_cur_max(env: &mut Environment) -> ConstVoidPtr {
+    if let Some(ptr) = env.libc_state.stdlib.mb_cur_max {
+        return ptr;
+    }
+    // The existing multibyte conversion implementation supports the C
+    // locale only: one byte per character. This is not UTF-8 locale support.
+    let ptr: ConstVoidPtr = env.mem.alloc_and_write(1u32).cast_void().cast_const();
+    env.libc_state.stdlib.mb_cur_max = Some(ptr);
+    ptr
+}
+
+pub const CONSTANTS: ConstantExports = &[
+    ("___stack_chk_guard", HostConstant::Custom(get_stack_chk_guard)),
+    ("___mb_cur_max", HostConstant::Custom(get_mb_cur_max)),
+];
 
 // Sizes of zero are implementation-defined. macOS will happily give you back
 // an allocation for any of these, so presumably iPhone OS does too.
@@ -656,6 +698,7 @@ fn fcvt(
 }
 
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(__stack_chk_fail()),
     export_c_func!(malloc(_)),
     export_c_func!(malloc_size(_)),
     export_c_func!(calloc(_, _)),

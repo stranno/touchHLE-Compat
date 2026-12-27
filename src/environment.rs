@@ -1562,6 +1562,25 @@ impl Environment {
         }
 
         if self.gdb_server.is_none() {
+            // Capture guest CPU state *before* panicking across the host
+            // coroutine. Otherwise the native crash log may lose the
+            // available diagnostic history. Memory errors can report a
+            // block boundary rather than a precise faulting instruction.
+            let regs = *self.cpu.regs();
+            let cpsr = self.cpu.cpsr();
+            let pc = regs[cpu::Cpu::PC];
+            echo!("COMPAT CPU_FAULT thread={} error={error:?} pc={pc:#010x} lr={:#010x} sp={:#010x} cpsr={cpsr:#010x}",
+                  self.current_thread, regs[cpu::Cpu::LR], regs[cpu::Cpu::SP]);
+            echo!("COMPAT CPU_FAULT regs={regs:08x?}");
+            // Limit the byte window and use the non-panicking guest-memory
+            // accessor; never bypass the null-page check for diagnostics.
+            let start = (pc & !1).saturating_sub(16);
+            if let Some(bytes) = self.mem.get_bytes_fallible(mem::ConstVoidPtr::from_bits(start), 32) {
+                echo!("COMPAT CPU_FAULT instruction_window base={start:#010x} bytes={bytes:02x?}");
+            } else {
+                echo!("COMPAT CPU_FAULT instruction_window unavailable");
+            }
+            crate::diagnostics::finish("CPU execution error");
             panic!("Error during CPU execution: {error:?}");
         }
 
