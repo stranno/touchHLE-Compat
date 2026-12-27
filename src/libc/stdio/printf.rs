@@ -9,7 +9,7 @@ use crate::abi::{DotDotDot, VaList};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::foundation::{ns_string, unichar};
 use crate::libc::clocale::{setlocale, LC_CTYPE};
-use crate::libc::errno::set_errno;
+use crate::libc::errno::{set_errno, EILSEQ, EIO, EOVERFLOW};
 use crate::libc::posix_io::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
 use crate::libc::stdio::{fwrite, getc, ungetc, EOF, FILE};
 use crate::libc::stdlib::{atof_inner_generic, str_to_int_inner_generic};
@@ -700,6 +700,50 @@ fn sprintf(env: &mut Environment, dest: MutPtr<u8>, format: ConstPtr<u8>, args: 
     res.len().try_into().unwrap()
 }
 
+fn wprintf(env: &mut Environment, format: ConstPtr<wchar_t>, args: DotDotDot) -> i32 {
+    vwprintf(env, format, args.start())
+}
+
+fn vwprintf(env: &mut Environment, format: ConstPtr<wchar_t>, args: VaList) -> i32 {
+    // Use the ordinary formatter, as vswprintf does, with a UTF-8 copy of
+    // the guest wide format. This covers the formatter's supported conversions;
+    // full locale and wide-stream orientation semantics are not implemented.
+    let format_string = env.mem.wcstr_at(format);
+    crate::diagnostics::note(
+        "wprintf-format",
+        format_args!("tid={} format={format_string:?}", env.current_thread),
+    );
+    let format_bytes = format_string.as_bytes();
+    let res = printf_inner::<false, _>(
+        env,
+        |_mem, idx| format_bytes.get(idx as usize).copied().unwrap_or(0),
+        args,
+    );
+    let Ok(output) = std::str::from_utf8(&res) else {
+        set_errno(env, EILSEQ);
+        return -1;
+    };
+    let Ok(count) = i32::try_from(output.chars().count()) else {
+        set_errno(env, EOVERFLOW);
+        return -1;
+    };
+
+    crate::diagnostics::note(
+        "wprintf-output",
+        format_args!("tid={} output={output:?}", env.current_thread),
+    );
+    let mut stdout = std::io::stdout().lock();
+    if stdout
+        .write_all(output.as_bytes())
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        set_errno(env, EIO);
+        return -1;
+    }
+    count
+}
+
 fn swprintf(
     env: &mut Environment,
     ws: MutPtr<wchar_t>,
@@ -1308,6 +1352,8 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(vsprintf(_, _, _)),
     export_c_func!(__sprintf_chk(_, _, _, _, _)),
     export_c_func!(sprintf(_, _, _)),
+    export_c_func!(wprintf(_, _)),
+    export_c_func!(vwprintf(_, _)),
     export_c_func!(swprintf(_, _, _, _)),
     export_c_func!(vswprintf(_, _, _, _)),
     export_c_func!(printf(_, _)),
