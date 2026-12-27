@@ -182,7 +182,7 @@ fn fread(
 
     _touchHLE_check_file_object_lock(env, file_ptr);
 
-    if item_size == 0 {
+    if item_size == 0 || n_items == 0 {
         return 0;
     }
 
@@ -190,40 +190,63 @@ fn fread(
     // really does expect you to just multiply and divide like this, with no
     // attempt being made to ensure a whole number are read or written!
     let mut total_size = item_size.checked_mul(n_items).unwrap();
-    let FILEHostObject {
-        ref mut pushbacks, ..
-    } = env
+    let FILE { fd } = env.mem.read(file_ptr);
+    let to_copy: GuestUSize = env
         .libc_state
         .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
-    let already_read = if !pushbacks.is_empty() {
-        let to_copy = pushbacks.len().min(total_size as usize);
-        let offset = pushbacks.len() - to_copy;
+        .get_file_host_obj_mut(&mut env.mem, file_ptr)
+        .pushbacks
+        .len()
+        .min(total_size as usize)
+        .try_into()
+        .unwrap();
 
-        _ = &pushbacks[offset..].reverse();
-        let to_copy: GuestUSize = to_copy.try_into().unwrap();
-        env.mem
-            .bytes_at_mut(buffer.cast(), to_copy)
-            .copy_from_slice(&pushbacks[offset..]);
+    if to_copy != 0 {
+        // ungetc() both stores the pushed-back byte and moves the physical
+        // file cursor backwards. Like fgetc(), consuming that byte must move
+        // the cursor forwards again. Otherwise the subsequent raw read
+        // returns the same bytes a second time.
+        let new_offset = posix_io::lseek(env, fd, off_t::from(to_copy), SEEK_CUR);
+        if new_offset == -1 {
+            // Do not discard the pushback buffer or report bytes read if the
+            // cursor could not be advanced.
+            return 0;
+        }
+
+        let FILEHostObject { ref mut pushbacks, .. } = env
+            .libc_state
+            .stdio
+            .get_file_host_obj_mut(&mut env.mem, file_ptr);
+        let offset = pushbacks.len() - to_copy as usize;
+        let dest = env.mem.bytes_at_mut(buffer.cast(), to_copy);
+        for (byte, pushed_back) in dest.iter_mut().zip(pushbacks[offset..].iter().rev()) {
+            *byte = *pushed_back;
+        }
         pushbacks.truncate(offset);
 
+        crate::diagnostics::note(
+            "fread-pushbacks",
+            format_args!(
+                "tid={} fd={fd} consumed={to_copy} cursor={new_offset}",
+                env.current_thread
+            ),
+        );
+
         if total_size == to_copy {
-            return total_size;
+            // fread returns complete items, not bytes.
+            return to_copy / item_size;
         }
         total_size -= to_copy;
         let ptr: MutPtr<u8> = buffer.cast();
         buffer = (ptr + to_copy).cast();
-        to_copy
-    } else {
-        0
-    };
-    let FILE { fd } = env.mem.read(file_ptr);
+    }
+
     match posix_io::read(env, fd, buffer, total_size) {
         // TODO: ferror() support.
-        -1 => already_read / item_size,
+        -1 => to_copy / item_size,
         bytes_read => {
             let bytes_read: GuestUSize = bytes_read.try_into().unwrap();
-            (bytes_read + already_read) / item_size
+            (bytes_read + to_copy) / item_size
         }
     }
 }
