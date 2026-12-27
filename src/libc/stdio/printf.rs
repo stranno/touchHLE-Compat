@@ -41,7 +41,18 @@ const FLOAT_SPECIFIERS: [u8; 3] = *b"feg";
 pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
     env: &mut Environment,
     get_format_char: F,
+    args: VaList,
+) -> Vec<u8> {
+    printf_inner_impl::<NS_LOG, _>(env, get_format_char, args, false)
+}
+
+// The wide printf family still treats %s as a narrow string under Darwin's
+// C/POSIX rules. Never silently reinterpret it as %ls.
+fn printf_inner_impl<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
+    env: &mut Environment,
+    get_format_char: F,
     mut args: VaList,
+    wide_format: bool,
 ) -> Vec<u8> {
     let mut res = Vec::<u8>::new();
 
@@ -229,6 +240,9 @@ pub fn printf_inner<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
                     let c_string: ConstPtr<u8> = args.next(env);
                     assert!(pad_char == ' '); // TODO
                     if !c_string.is_null() {
+                        if wide_format && crate::diagnostics::enabled() && precision.is_none() {
+                            note_possible_wide_argument(env, c_string);
+                        }
                         if let Some(precision) = precision {
                             assert!(!left_justified);
                             let str_len = strlen(env, c_string);
@@ -700,6 +714,55 @@ fn sprintf(env: &mut Environment, dest: MutPtr<u8>, format: ConstPtr<u8>, args: 
     res.len().try_into().unwrap()
 }
 
+// Some portable applications accidentally pass a wchar_t string to an
+// unqualified %s in a wide format. Keep Darwin's behavior, but recover a
+// bounded diagnostic preview when this looks like a UTF-32 string.
+fn note_possible_wide_argument(env: &Environment, ptr: ConstPtr<u8>) {
+    let address = ptr.to_bits();
+    // Require alignment, avoid the null segment, and keep the preview within
+    // the same guest page. Do not follow pointers or modify guest memory.
+    if address < env.mem.null_segment_size()
+        || address % guest_size_of::<wchar_t>() != 0
+    {
+        return;
+    }
+    let bytes_left = crate::mem::PAGE_SIZE - address % crate::mem::PAGE_SIZE;
+    let limit = (bytes_left / guest_size_of::<wchar_t>()).min(256);
+    if limit < 3 {
+        return;
+    }
+    let wide: ConstPtr<wchar_t> = ptr.cast();
+    let first = env.mem.read(wide);
+    let second = env.mem.read(wide + 1);
+    // A one-byte narrow result with zero padding followed by another
+    // printable ASCII code point is a useful UTF-32 candidate.
+    if !(0x20..=0x7e).contains(&first) || !(0x20..=0x7e).contains(&second) {
+        return;
+    }
+    let mut preview = String::new();
+    for i in 0..limit {
+        let value = env.mem.read(wide + i);
+        if value == 0 {
+            crate::diagnostics::note(
+                "wide-format-arg",
+                format_args!(
+                    "tid={} ptr={ptr:?} possible_utf32={preview:?}",
+                    env.current_thread
+                ),
+            );
+            return;
+        }
+        let Some(ch) = u32::try_from(value).ok().and_then(char::from_u32) else {
+            return;
+        };
+        if ch.is_control() && !ch.is_whitespace() {
+            return;
+        }
+        preview.push(ch);
+    }
+    // A candidate with no terminator in the bounded region is inconclusive.
+}
+
 fn wprintf(env: &mut Environment, format: ConstPtr<wchar_t>, args: DotDotDot) -> i32 {
     vwprintf(env, format, args.start())
 }
@@ -714,10 +777,11 @@ fn vwprintf(env: &mut Environment, format: ConstPtr<wchar_t>, args: VaList) -> i
         format_args!("tid={} format={format_string:?}", env.current_thread),
     );
     let format_bytes = format_string.as_bytes();
-    let res = printf_inner::<false, _>(
+    let res = printf_inner_impl::<false, _>(
         env,
         |_mem, idx| format_bytes.get(idx as usize).copied().unwrap_or(0),
         args,
+        true,
     );
     let Ok(output) = std::str::from_utf8(&res) else {
         set_errno(env, EILSEQ);
@@ -782,30 +846,45 @@ fn vswprintf(
         wcstr_format
     );
 
+    crate::diagnostics::note(
+        "vswprintf-format",
+        format_args!("tid={} n={n} format={wcstr_format:?}", env.current_thread),
+    );
     let wcstr_format_bytes = wcstr_format.as_bytes();
-    let len: GuestUSize = wcstr_format_bytes.len() as GuestUSize;
-    let res = printf_inner::<false, _>(
+    let res = printf_inner_impl::<false, _>(
         env,
-        |_mem, idx| {
-            if idx == len {
-                b'\0'
-            } else {
-                wcstr_format_bytes[idx as usize]
-            }
-        },
+        |_mem, idx| wcstr_format_bytes.get(idx as usize).copied().unwrap_or(0),
         args,
+        true,
     );
 
-    let to_write = n.min(res.len() as GuestUSize);
-    for i in 0..to_write {
-        env.mem.write(ws + i, res[i as usize] as wchar_t);
-    }
-    if to_write >= n {
-        // TODO: set errno
+    // The formatter emits UTF-8. Convert code points to Darwin wchar_t
+    // instead of widening individual UTF-8 bytes.
+    let Ok(output) = std::str::from_utf8(&res) else {
+        set_errno(env, EILSEQ);
+        return -1;
+    };
+    crate::diagnostics::note(
+        "vswprintf-output",
+        format_args!("tid={} output={output:?}", env.current_thread),
+    );
+    let Ok(count) = i32::try_from(output.chars().count()) else {
+        set_errno(env, EOVERFLOW);
+        return -1;
+    };
+    if n == 0 {
         return -1;
     }
+    let to_write = (count as GuestUSize).min(n - 1);
+    for (i, ch) in output.chars().take(to_write as usize).enumerate() {
+        env.mem.write(ws + i as GuestUSize, ch as wchar_t);
+    }
     env.mem.write(ws + to_write, wchar_t::default());
-    to_write as i32
+    if count as GuestUSize >= n {
+        set_errno(env, EOVERFLOW);
+        return -1;
+    }
+    count
 }
 
 fn printf(env: &mut Environment, format: ConstPtr<u8>, args: DotDotDot) -> i32 {

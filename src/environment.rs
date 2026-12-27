@@ -1589,6 +1589,20 @@ impl Environment {
             self.cpu.regs_mut()[cpu::Cpu::PC] -= instruction_len;
         }
 
+        if crate::diagnostics::enabled() {
+            let regs = self.cpu.regs();
+            crate::diagnostics::note(
+                "guest-cpu-error",
+                format_args!(
+                    "tid={} error={error:?} pc={:#010x} lr={:#010x} sp={:#010x} cpsr={:#010x} regs={regs:08x?}",
+                    self.current_thread,
+                    regs[Cpu::PC],
+                    regs[Cpu::LR],
+                    regs[Cpu::SP],
+                    self.cpu.cpsr(),
+                ),
+            );
+        }
         if self.gdb_server.is_none() {
             panic!("Error during CPU execution: {error:?}");
         }
