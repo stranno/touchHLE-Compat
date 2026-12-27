@@ -79,6 +79,13 @@ fn access(env: &mut Environment, path: ConstPtr<u8>, mode: i32) -> i32 {
     let binding = env.mem.cstr_at_utf8(path).unwrap();
     let guest_path = GuestPath::new(&binding);
     let (exists, read, write, execute) = env.fs.access(guest_path);
+    if crate::diagnostics::enabled() {
+        let key = if exists { "access" } else { "access-missing" };
+        crate::diagnostics::note(key, format_args!(
+            "tid={} path={binding:?} mode={mode} exists={exists} read={read} write={write} execute={execute}",
+            env.current_thread
+        ));
+    }
     // TODO: support ORing
     match mode {
         F_OK => {

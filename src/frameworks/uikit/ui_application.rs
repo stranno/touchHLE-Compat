@@ -358,15 +358,18 @@ pub(super) fn UIApplicationMain(
             "application:didFinishLaunchingWithOptions:",
         ) {
             let empty_dict: id = msg_class![env; NSDictionary dictionary];
+            crate::diagnostics::note("application-launch", format_args!("delegate={delegate:?} selector=application:didFinishLaunchingWithOptions:"));
             () = msg![env; delegate application:ui_application didFinishLaunchingWithOptions:empty_dict];
         } else if env.objc.object_has_method_named(
             &env.mem,
             delegate,
             "applicationDidFinishLaunching:",
         ) {
+            crate::diagnostics::note("application-launch", format_args!("delegate={delegate:?} selector=applicationDidFinishLaunching:"));
             () = msg![env; delegate applicationDidFinishLaunching:ui_application];
         }
 
+        crate::diagnostics::note("application-launch", format_args!("delegate launch callback returned; posting notification"));
         let center: id = msg_class![env; NSNotificationCenter defaultCenter];
         let notif_name = get_static_str(env, UIApplicationDidFinishLaunchingNotification);
         // TODO: launch options in `userInfo` if it'll ever become a concern
@@ -391,9 +394,11 @@ pub(super) fn UIApplicationMain(
             .objc
             .object_has_method_named(&env.mem, delegate, "applicationDidBecomeActive:")
         {
+            crate::diagnostics::note("application-active", format_args!("delegate={delegate:?} selector=applicationDidBecomeActive:"));
             () = msg![env; delegate applicationDidBecomeActive:ui_application];
         }
 
+        crate::diagnostics::note("application-active", format_args!("posting did-become-active notification"));
         let center: id = msg_class![env; NSNotificationCenter defaultCenter];
         let notif_name = get_static_str(env, UIApplicationDidBecomeActiveNotification);
         () = msg![env; center postNotificationName:notif_name object:ui_application userInfo:nil];

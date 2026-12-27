@@ -717,6 +717,9 @@ fn glVertexPointer(
 
 // Drawing
 fn glDrawArrays(env: &mut Environment, mode: GLenum, first: GLint, count: GLsizei) {
+    crate::diagnostics::note("gl-draw-arrays", format_args!(
+        "tid={} mode={mode:#x} first={first} count={count}", env.current_thread
+    ));
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         let fog_state_backup = clamp_fog_state_values(gles);
         gles.DrawArrays(mode, first, count);
@@ -730,6 +733,9 @@ fn glDrawElements(
     type_: GLenum,
     indices: ConstVoidPtr,
 ) {
+    crate::diagnostics::note("gl-draw-elements", format_args!(
+        "tid={} mode={mode:#x} count={count}", env.current_thread
+    ));
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let fog_state_backup = clamp_fog_state_values(gles);
         let indices = translate_pointer_or_offset_to_host(
@@ -754,6 +760,9 @@ fn glClearColor(
     blue: GLclampf,
     alpha: GLclampf,
 ) {
+    crate::diagnostics::note("gl-clear-color", format_args!(
+        "tid={} rgba=({red},{green},{blue},{alpha})", env.current_thread
+    ));
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.ClearColor(red, green, blue, alpha)
     });
@@ -1053,6 +1062,10 @@ fn glTexImage2D(
     type_: GLenum,
     pixels: ConstVoidPtr,
 ) {
+    crate::diagnostics::note("gl-tex-image2d", format_args!(
+        "tid={} target={target:#x} level={level} size={width}x{height} format={format:#x} type={type_:#x} pixels={pixels:?}",
+        env.current_thread
+    ));
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let pixels = if pixels.is_null() {
             std::ptr::null()
@@ -1326,9 +1339,13 @@ fn glGetRenderbufferParameterivOES(
     })
 }
 fn glCheckFramebufferStatusOES(env: &mut Environment, target: GLenum) -> GLenum {
-    with_ctx_and_mem(env, |gles, _mem| unsafe {
+    let status = with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.CheckFramebufferStatusOES(target)
-    })
+    });
+    crate::diagnostics::note("gl-framebuffer-status", format_args!(
+        "tid={} target={target:#x} status={status:#x}", env.current_thread
+    ));
+    status
 }
 fn glDeleteFramebuffersOES(env: &mut Environment, n: GLsizei, framebuffers: ConstPtr<GLuint>) {
     with_ctx_and_mem(env, |gles, mem| {

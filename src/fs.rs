@@ -745,6 +745,7 @@ impl Fs {
             new_path
         };
         self.working_directory = GuestPathBuf::from(new_path);
+        crate::diagnostics::note("fs-cwd", format_args!("cwd={:?}", self.working_directory()));
         Ok(&self.working_directory)
     }
 
@@ -794,7 +795,14 @@ impl Fs {
 
     /// Like [Path::exists] but for the guest filesystem.
     pub fn exists(&self, path: &GuestPath) -> bool {
-        self.lookup_node(path).is_some()
+        let exists = self.lookup_node(path).is_some();
+        if crate::diagnostics::enabled() {
+            let key = if exists { "fs-exists" } else { "fs-missing" };
+            crate::diagnostics::note(key, format_args!(
+                "path={path:?} cwd={:?}", self.working_directory()
+            ));
+        }
+        exists
     }
 
     /// Returns access information about the file/directory at the path
@@ -962,9 +970,21 @@ impl Fs {
     /// Like [File::open] but for the guest filesystem.
     #[allow(dead_code)]
     pub fn open<P: AsRef<GuestPath>>(&self, path: P) -> Result<GuestFile, ()> {
+        let path = path.as_ref();
+        let result = self.open_read_only(path);
+        if crate::diagnostics::enabled() {
+            let key = if result.is_ok() { "fs-open" } else { "fs-open-failed" };
+            crate::diagnostics::note(key, format_args!(
+                "path={path:?} cwd={:?}", self.working_directory()
+            ));
+        }
+        result
+    }
+
+    fn open_read_only(&self, path: &GuestPath) -> Result<GuestFile, ()> {
         // it would be nice to delegate to self.open_with_options, but
         // currently it wants a mutable reference to self
-        let node = self.lookup_node(path.as_ref()).ok_or(())?;
+        let node = self.lookup_node(path).ok_or(())?;
         match node {
             FsNode::File { location, .. } => match location {
                 FileLocation::Path(host_path) => {

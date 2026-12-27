@@ -153,6 +153,12 @@ fn pthread_cond_timedwait_relative_np(
         Ok(time) => time,
         Err(error) => return error,
     };
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("cond-relative", format_args!(
+            "tid={} cond={cond:?} mutex={mutex:?} interval={interval:?}",
+            env.current_thread
+        ));
+    }
     let Some(deadline) = Instant::now().checked_add(interval) else {
         return EINVAL;
     };
@@ -176,6 +182,11 @@ fn pthread_cond_wait_impl(
     if let Err(error) = check_or_register_cond(env, cond) {
         return error;
     }
+    let started = crate::diagnostics::time_start();
+    crate::diagnostics::note("cond-wait", format_args!(
+        "tid={} cond={cond:?} mutex={mutex:?} deadline={deadline:?}",
+        env.current_thread
+    ));
     let res = pthread_mutex_unlock(env, mutex);
     assert_eq!(res, 0);
     log_dbg!(
@@ -209,11 +220,19 @@ fn pthread_cond_wait_impl(
         .condition_variables
         .get_mut(&cond)
         .unwrap();
-    if host_object.timed_out.remove(&current_thread) {
+    let result = if host_object.timed_out.remove(&current_thread) {
         ETIMEDOUT
     } else {
         0
+    };
+    if let Some(started) = started {
+        crate::diagnostics::count(if result == ETIMEDOUT { "cond_timeout" } else { "cond_wake" });
+        crate::diagnostics::note("cond-return", format_args!(
+            "tid={current_thread} cond={cond:?} result={result} elapsed_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.0
+        ));
     }
+    result
 }
 
 pub fn pthread_cond_signal(env: &mut Environment, cond: MutPtr<pthread_cond_t>) -> i32 {
@@ -223,10 +242,14 @@ pub fn pthread_cond_signal(env: &mut Environment, cond: MutPtr<pthread_cond_t>) 
             return e;
         }
     };
+    let current_thread = env.current_thread;
     let host_object = State::get_mut(env)
         .condition_variables
         .get_mut(&cond)
         .unwrap();
+    crate::diagnostics::note("cond-signal", format_args!(
+        "tid={current_thread} cond={cond:?} waiting={}", host_object.waiting.len()
+    ));
     if let Some(tid) = host_object.waiting.pop_front() {
         host_object.waking.push_back(tid);
         log_dbg!(

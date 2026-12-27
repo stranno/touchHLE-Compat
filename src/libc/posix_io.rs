@@ -232,6 +232,14 @@ pub fn open_direct(env: &mut Environment, path: ConstPtr<u8>, flags: i32) -> Fil
             -1
         }
     };
+    if crate::diagnostics::enabled() {
+        let cwd = env.fs.working_directory();
+        let key = if res == -1 { "posix-open-failed" } else { "posix-open" };
+        crate::diagnostics::note(key, format_args!(
+            "tid={} path={path_string:?} cwd={cwd:?} flags={flags:#x} fd={res}",
+            env.current_thread
+        ));
+    }
     if res != -1 && (flags & O_SHLOCK) != 0 {
         // TODO: Handle possible errors
         flock(env, res, LOCK_SH);
@@ -667,6 +675,11 @@ fn rename(env: &mut Environment, old: ConstPtr<u8>, new: ConstPtr<u8>) -> i32 {
 
 pub fn getcwd(env: &mut Environment, buf_ptr: MutPtr<u8>, buf_size: GuestUSize) -> MutPtr<u8> {
     let working_directory = env.fs.working_directory();
+    if crate::diagnostics::enabled() {
+        crate::diagnostics::note("getcwd", format_args!(
+            "tid={} cwd={working_directory:?}", env.current_thread
+        ));
+    }
     if !env.fs.is_dir(working_directory) {
         // TODO: set errno to ENOENT
         log!(
@@ -722,6 +735,9 @@ fn chdir(env: &mut Environment, path_ptr: ConstPtr<u8>) -> i32 {
     let path = GuestPath::new(env.mem.cstr_at_utf8(path_ptr).unwrap());
     match env.fs.change_working_directory(path) {
         Ok(new) => {
+            crate::diagnostics::note("chdir", format_args!(
+                "tid={} cwd={new:?}", env.current_thread
+            ));
             log_dbg!(
                 "chdir({:?}) => 0, new working directory: {:?}",
                 path_ptr,

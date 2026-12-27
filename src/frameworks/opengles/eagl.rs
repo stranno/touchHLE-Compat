@@ -95,6 +95,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.framework_state.opengles.current_ctx_for_thread(env.current_thread).unwrap_or(nil)
 }
 + (bool)setCurrentContext:(id)context { // EAGLContext*
+    crate::diagnostics::note("eagl-current", format_args!(
+        "tid={} context={context:?}", env.current_thread
+    ));
     retain(env, context);
 
     let current_ctx = env.framework_state.opengles.current_ctx_for_thread(env.current_thread);
@@ -114,6 +117,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithAPI:(EAGLRenderingAPI)api sharegroup:(id)group {
+    crate::diagnostics::note("eagl-create-shared", format_args!(
+        "tid={} context={this:?} api={api} group={group:?}", env.current_thread
+    ));
     if api != kEAGLRenderingAPIOpenGLES1 {
         log!(
             "TODO: App requested EAGL initWithAPI:{} sharegroup:{:?}, returning nil as we only support API 1 for now",
@@ -156,6 +162,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithAPI:(EAGLRenderingAPI)api {
+    crate::diagnostics::note("eagl-create", format_args!(
+        "tid={} context={this:?} api={api}", env.current_thread
+    ));
     if api != kEAGLRenderingAPIOpenGLES1 {
         log!(
             "TODO: App requested EAGL initWithAPI:{}, returning nil as we only support API 1 for now",

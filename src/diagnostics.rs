@@ -73,6 +73,7 @@ impl Cadence {
 
 struct Trace {
     interval: Instant,
+    reports: usize,
     previous_process_cpu: Option<f64>,
     calls: HashMap<&'static str, u64>,
     // SVC slot indices are dense and stable for the lifetime of a Dyld.
@@ -89,7 +90,7 @@ struct Trace {
 impl Trace {
     fn new() -> Self {
         Self {
-            interval: Instant::now(), previous_process_cpu: process_cpu(),
+            interval: Instant::now(), reports: 0, previous_process_cpu: process_cpu(),
             calls: HashMap::new(), indexed_calls: Vec::new(), counts: HashMap::new(), times: HashMap::new(),
             notes: HashMap::new(), cf_requested_ms: 0.0, recent: Ring::default(), lifetime: Ring::default(),
             guest: Cadence::default(), swap: Cadence::default(),
@@ -293,6 +294,23 @@ fn report(t: &mut Trace, force: bool) {
     }
     let mut calls: Vec<_> = t.calls.drain().collect();
     calls.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    // Keep the less frequent initialization calls, which do not appear in
+    // the normal top-20 profile. Bound the extra output to two reports.
+    if t.reports < 2 {
+        log!("COMPAT startup_host_inventory report={} distinct={}", t.reports, calls.len());
+        for chunk in calls.iter().take(256).collect::<Vec<_>>().chunks(24) {
+            log!("COMPAT startup_host_calls {chunk:?}");
+        }
+    }
+
+    // Distinguish submitting a cleared frame from actually drawing geometry.
+    // These are guest API counts; the host compositor does not contribute.
+    let gl_calls: Vec<_> = calls.iter().filter(|(name, _)| name.starts_with("_gl")).collect();
+    if !gl_calls.is_empty() {
+        log!("COMPAT guest_gl_calls {gl_calls:?}");
+    }
+    t.reports = t.reports.saturating_add(1);
+
     calls.truncate(20);
     log!("COMPAT top_host_calls {calls:?}");
     t.interval = now;

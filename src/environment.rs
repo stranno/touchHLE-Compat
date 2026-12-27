@@ -1105,8 +1105,14 @@ impl Environment {
                         cpu::Cpu::CPSR_USER_MODE
                             | ((start_routine.is_thumb() as u32) * cpu::Cpu::CPSR_THUMB),
                     );
+                    crate::diagnostics::note("thread-enter", format_args!(
+                        "tid={} entry={start_routine:?} arg={user_data:?}", env.current_thread
+                    ));
                     let return_value: mem::MutVoidPtr =
                         start_routine.call_from_host(env, (user_data,));
+                    crate::diagnostics::note("thread-exit", format_args!(
+                        "tid={} entry={start_routine:?} retval={return_value:?}", env.current_thread
+                    ));
                     let curr_thread = &mut env.threads[env.current_thread];
                     curr_thread.return_value = Some(return_value);
                     curr_thread.state = ThreadState::Dead;
@@ -1131,6 +1137,10 @@ impl Environment {
         });
 
         let new_thread_id = self.threads.len() - 1;
+        crate::diagnostics::note("thread-create", format_args!(
+            "parent={} tid={new_thread_id} entry={start_routine:?} arg={user_data:?} stack={stack_size}",
+            self.current_thread
+        ));
 
         log_dbg!("Created new thread {} with stack {:#x}–{:#x}, will execute function {:?} with data {:?}", new_thread_id, stack_alloc.to_bits(), (stack_high_addr - 1), start_routine, user_data);
 
