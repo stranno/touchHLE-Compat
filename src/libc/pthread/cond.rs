@@ -12,9 +12,9 @@ use crate::libc::pthread::mutex::pthread_mutex_unlock;
 use crate::mem::{ConstPtr, MutPtr, Ptr, SafeRead};
 use crate::{export_c_func, Environment};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::environment::{MutexId, ThreadBlock, ThreadId};
+use crate::environment::{ConditionDeadline, MutexId, ThreadBlock, ThreadId};
 use crate::libc::time::timespec;
 
 #[repr(C, packed)]
@@ -54,6 +54,20 @@ pub struct CondHostObject {
     pub(crate) waking: VecDeque<ThreadId>,
     pub(crate) curr_mutex: Option<MutexId>,
     pub(crate) timed_out: HashSet<ThreadId>,
+}
+
+impl CondHostObject {
+    /// Move an expired waiter to the mutex-reacquisition queue. A waiter
+    /// already signalled must keep its successful wakeup, even if the mutex
+    /// is still held by another thread when its deadline passes.
+    pub(crate) fn expire_waiter(&mut self, thread: ThreadId) {
+        let Some(index) = self.waiting.iter().position(|&id| id == thread) else {
+            return;
+        };
+        self.waiting.remove(index);
+        self.timed_out.insert(thread);
+        self.waking.push_back(thread);
+    }
 }
 
 pub fn pthread_cond_init(
@@ -99,22 +113,69 @@ fn check_or_register_cond(env: &mut Environment, cond: MutPtr<pthread_cond_t>) -
     }
 }
 
+fn timespec_duration(time: timespec) -> Result<Duration, i32> {
+    let seconds = time.tv_sec;
+    let nanos = time.tv_nsec;
+    if seconds < 0 || !(0..1_000_000_000).contains(&nanos) {
+        return Err(EINVAL);
+    }
+    Ok(Duration::new(seconds as u64, nanos as u32))
+}
+
 fn pthread_cond_timedwait(
     env: &mut Environment,
     cond: MutPtr<pthread_cond_t>,
     mutex: MutPtr<pthread_mutex_t>,
     abs_time: ConstPtr<timespec>,
 ) -> i32 {
-    let time = env.mem.read(abs_time);
-    let deadline = Duration::from_secs(time.tv_sec.try_into().unwrap())
-        + Duration::from_nanos(time.tv_nsec.try_into().unwrap());
-
-    match check_or_register_cond(env, cond) {
-        Ok(_) => {}
-        Err(e) => {
-            return e;
-        }
+    if abs_time.is_null() {
+        return pthread_cond_wait(env, cond, mutex);
+    }
+    let deadline = match timespec_duration(env.mem.read(abs_time)) {
+        Ok(time) => ConditionDeadline::Absolute(time),
+        Err(error) => return error,
     };
+    pthread_cond_wait_impl(env, cond, mutex, Some(deadline))
+}
+
+/// Darwin extension: the timespec is a relative interval, not a calendar
+/// timestamp. Use a monotonic deadline so host clock changes do not affect it.
+fn pthread_cond_timedwait_relative_np(
+    env: &mut Environment,
+    cond: MutPtr<pthread_cond_t>,
+    mutex: MutPtr<pthread_mutex_t>,
+    rel_time: ConstPtr<timespec>,
+) -> i32 {
+    if rel_time.is_null() {
+        return pthread_cond_wait(env, cond, mutex);
+    }
+    let interval = match timespec_duration(env.mem.read(rel_time)) {
+        Ok(time) => time,
+        Err(error) => return error,
+    };
+    let Some(deadline) = Instant::now().checked_add(interval) else {
+        return EINVAL;
+    };
+    pthread_cond_wait_impl(env, cond, mutex, Some(ConditionDeadline::Relative(deadline)))
+}
+
+pub fn pthread_cond_wait(
+    env: &mut Environment,
+    cond: MutPtr<pthread_cond_t>,
+    mutex: MutPtr<pthread_mutex_t>,
+) -> i32 {
+    pthread_cond_wait_impl(env, cond, mutex, None)
+}
+
+fn pthread_cond_wait_impl(
+    env: &mut Environment,
+    cond: MutPtr<pthread_cond_t>,
+    mutex: MutPtr<pthread_mutex_t>,
+    deadline: Option<ConditionDeadline>,
+) -> i32 {
+    if let Err(error) = check_or_register_cond(env, cond) {
+        return error;
+    }
     let res = pthread_mutex_unlock(env, mutex);
     assert_eq!(res, 0);
     log_dbg!(
@@ -139,62 +200,20 @@ fn pthread_cond_timedwait(
     host_object.curr_mutex = Some(mutex);
     host_object.waiting.push_back(current_thread);
 
-    env.yield_thread(ThreadBlock::Condition(cond, Some(deadline)));
+    // Guest threads are cooperatively scheduled: no other guest thread can
+    // signal between unlocking, enqueueing and yielding here.
+    env.yield_thread(ThreadBlock::Condition(cond, deadline));
 
+    // The scheduler has reacquired the guest mutex before returning here.
     let host_object = State::get_mut(env)
         .condition_variables
         .get_mut(&cond)
         .unwrap();
-    if host_object.timed_out.contains(&current_thread) {
-        host_object.timed_out.remove(&current_thread);
+    if host_object.timed_out.remove(&current_thread) {
         ETIMEDOUT
     } else {
-        0 // success
+        0
     }
-}
-
-pub fn pthread_cond_wait(
-    env: &mut Environment,
-    cond: MutPtr<pthread_cond_t>,
-    mutex: MutPtr<pthread_mutex_t>,
-) -> i32 {
-    match check_or_register_cond(env, cond) {
-        Ok(_) => {}
-        Err(e) => {
-            return e;
-        }
-    };
-    let res = pthread_mutex_unlock(env, mutex);
-    assert_eq!(res, 0);
-    log_dbg!(
-        "Thread {} is blocking on condition variable {:?}",
-        env.current_thread,
-        cond
-    );
-
-    let current_thread = env.current_thread;
-    let mutex = env.mem.read(mutex).mutex_id;
-    let host_object = State::get_mut(env)
-        .condition_variables
-        .get_mut(&cond)
-        .unwrap();
-    // The mutex used must be the same as the currently waiting mutex, or there
-    // must be no other waiters.
-    assert!(
-        host_object.curr_mutex == Some(mutex)
-            || host_object.waking.is_empty() && host_object.waiting.is_empty()
-    );
-    host_object.curr_mutex = Some(mutex);
-    host_object.waiting.push_back(current_thread);
-
-    env.yield_thread(ThreadBlock::Condition(cond, None));
-
-    let host_object = State::get_mut(env)
-        .condition_variables
-        .get_mut(&cond)
-        .unwrap();
-    assert!(!host_object.timed_out.contains(&current_thread));
-    0 // success
 }
 
 pub fn pthread_cond_signal(env: &mut Environment, cond: MutPtr<pthread_cond_t>) -> i32 {
@@ -265,7 +284,53 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(pthread_cond_init(_, _)),
     export_c_func!(pthread_cond_wait(_, _)),
     export_c_func!(pthread_cond_timedwait(_, _, _)),
+    export_c_func!(pthread_cond_timedwait_relative_np(_, _, _)),
     export_c_func!(pthread_cond_signal(_)),
     export_c_func!(pthread_cond_broadcast(_)),
     export_c_func!(pthread_cond_destroy(_)),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_timespec() {
+        assert_eq!(
+            timespec_duration(timespec { tv_sec: 1, tv_nsec: 500_000_000 }),
+            Ok(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            timespec_duration(timespec { tv_sec: 0, tv_nsec: 0 }),
+            Ok(Duration::ZERO)
+        );
+        assert_eq!(
+            timespec_duration(timespec { tv_sec: -1, tv_nsec: 0 }),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            timespec_duration(timespec { tv_sec: 0, tv_nsec: 1_000_000_000 }),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            timespec_duration(timespec { tv_sec: 0, tv_nsec: -1 }),
+            Err(EINVAL)
+        );
+    }
+
+    #[test]
+    fn timeout_waits_for_mutex_without_overwriting_signalled_waiters() {
+        let mut cond = CondHostObject {
+            waiting: VecDeque::from([1, 2]),
+            waking: VecDeque::from([3]),
+            curr_mutex: Some(0),
+            timed_out: HashSet::new(),
+        };
+        cond.expire_waiter(2);
+        cond.expire_waiter(3);
+        cond.expire_waiter(2);
+        assert_eq!(cond.waiting, VecDeque::from([1]));
+        assert_eq!(cond.waking, VecDeque::from([3, 2]));
+        assert_eq!(cond.timed_out, HashSet::from([2]));
+    }
+}

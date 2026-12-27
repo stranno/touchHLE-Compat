@@ -1,11 +1,11 @@
-name: touchHLE SnowCraft compatibility release
+name: touchHLE iOS 2 compatibility build
 
 # A pushed diagnostic commit builds both targets once unless its commit message
 # contains [android-only] or [windows-only]. Manual retries can select one target.
 # No tag/create/PR builds on this testing branch.
 on:
   push:
-    branches: [snowcraft]
+    branches: [ios2-compat]
   workflow_dispatch:
     inputs:
       platform:

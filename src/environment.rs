@@ -138,6 +138,26 @@ enum ThreadNextAction {
     DebugCpuError(cpu::CpuError),
 }
 
+/// A standard POSIX absolute timeout or a Darwin monotonic relative timeout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ConditionDeadline {
+    Absolute(Duration),
+    Relative(Instant),
+}
+
+impl ConditionDeadline {
+    fn remaining(self) -> Duration {
+        match self {
+            Self::Absolute(deadline) => deadline.saturating_sub(
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default(),
+            ),
+            Self::Relative(deadline) => deadline.saturating_duration_since(Instant::now()),
+        }
+    }
+}
+
 /// If/what a thread is blocked by.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadBlock {
@@ -150,7 +170,7 @@ pub enum ThreadBlock {
     // Thread is waiting on a semaphore.
     Semaphore(MutPtr<sem_t>),
     // Thread is waiting on a condition variable
-    Condition(MutPtr<pthread_cond_t>, Option<Duration>),
+    Condition(MutPtr<pthread_cond_t>, Option<ConditionDeadline>),
     // Thread is waiting for another thread to finish (joining).
     Joining(ThreadId, MutPtr<MutVoidPtr>),
     // Thread has hit a cpu error, and is waiting to be debugged.
@@ -1783,6 +1803,30 @@ impl Environment {
                             .get_mut(&cond)
                             .unwrap();
                         let mutex = host_cond.curr_mutex.unwrap();
+
+                        // Only an unsignalled waiter may time out. Expiration
+                        // queues it for mutex reacquisition, not immediate
+                        // execution: another guest thread may own the mutex.
+                        if let Some(deadline) = deadline {
+                            if host_cond.waiting.contains(&thread_id) {
+                                let remaining = deadline.remaining();
+                                if remaining.is_zero() {
+                                    log_dbg!(
+                                        "Thread {} is timed out on cond var {:?}.",
+                                        thread_id,
+                                        cond
+                                    );
+                                    host_cond.expire_waiter(thread_id);
+                                } else {
+                                    let wake_time = Instant::now() + remaining;
+                                    next_awakening = Some(match next_awakening {
+                                        None => wake_time,
+                                        Some(other) => other.min(wake_time),
+                                    });
+                                }
+                            }
+                        }
+
                         if host_cond
                             .waking
                             .front()
@@ -1794,27 +1838,6 @@ impl Environment {
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             self.relock_unblocked_mutex_for_thread(thread_id, mutex);
                             return thread_id;
-                        } else if let Some(deadline) = deadline {
-                            let time = SystemTime::now()
-                                .duration_since(SystemTime::UNIX_EPOCH)
-                                .unwrap();
-                            if deadline <= time {
-                                log_dbg!(
-                                    "Thread {} is timed out on cond var {:?}.",
-                                    thread_id,
-                                    cond
-                                );
-                                assert!(!host_cond.timed_out.contains(&thread_id));
-                                host_cond.timed_out.insert(thread_id);
-
-                                assert!(host_cond.waking.is_empty());
-                                host_cond.waiting.retain(|&t| t != thread_id);
-
-                                assert!(!self.mutex_state.mutex_is_locked(mutex));
-                                self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
-                                self.relock_unblocked_mutex_for_thread(thread_id, mutex);
-                                return thread_id;
-                            }
                         }
                     }
                     ThreadBlock::Joining(joinee_thread, ptr) => {
@@ -1859,7 +1882,7 @@ impl Environment {
             // All suitable threads are blocked and at least one is asleep.
             // Sleep until one of them wakes up.
             if let Some(next_awakening) = next_awakening {
-                let duration = next_awakening.duration_since(Instant::now());
+                let duration = next_awakening.saturating_duration_since(Instant::now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
                 let diag_start = crate::diagnostics::time_start();
                 std::thread::sleep(duration);
@@ -1872,7 +1895,6 @@ impl Environment {
                 // This should hopefully not happen, but if a thread is
                 // blocked on another thread waiting for a deferred return,
                 // it could.
-                // TODO: handle a thread waiting on condition with a timeout
                 panic!("No active threads, program has deadlocked!");
             }
         }
