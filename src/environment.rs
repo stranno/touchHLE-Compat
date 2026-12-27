@@ -318,7 +318,7 @@ impl Environment {
     /// Loads the binary and sets up the emulator.
     pub fn new(
         bundle: bundle::Bundle,
-        fs: fs::Fs,
+        mut fs: fs::Fs,
         mut options: options::Options,
         app_args: Vec<String>,
     ) -> Result<Environment, String> {
@@ -328,6 +328,10 @@ impl Environment {
         // why this is needed.
         if ENVIRONMENT_INSTANCE_EXISTS.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err("Only one (real) Environment can exist at a time!".to_string());
+        }
+
+        if options.legacy_bundle_resource_paths {
+            fs.enable_legacy_bundle_resource_paths(bundle.bundle_path());
         }
 
         // Certain apps need to launch in a non-portrait orientation, and this

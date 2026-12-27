@@ -517,6 +517,9 @@ pub struct Fs {
     root: FsNode,
     working_directory: GuestPathBuf,
     home_directory: GuestPathBuf,
+    // Opt-in alias root for old apps that look for resource directories in
+    // their sandbox home instead of inside their actual .app bundle.
+    legacy_bundle_resource_root: Option<GuestPathBuf>,
 }
 impl Fs {
     /// Construct a filesystem containing a home directory for the app, its
@@ -700,6 +703,7 @@ impl Fs {
             root,
             working_directory,
             home_directory,
+            legacy_bundle_resource_root: None,
         };
         assert!(fs.lookup_node(&bundle_guest_path).is_some());
         (fs, bundle_guest_path)
@@ -711,6 +715,56 @@ impl Fs {
             root: FsNode::dir(),
             working_directory: GuestPathBuf::from(String::new()),
             home_directory: GuestPathBuf::from(String::new()),
+            legacy_bundle_resource_root: None,
+        }
+    }
+
+    /// Enable read-only aliases from missing sandbox-home resource directories
+    /// into this app's own bundle. Never alias existing home entries or files
+    /// at the top level of the bundle (such as the executable or Info.plist).
+    pub fn enable_legacy_bundle_resource_paths(&mut self, bundle_path: &GuestPath) {
+        let home = resolve_path(&self.home_directory, None);
+        let bundle = resolve_path(bundle_path, None);
+        assert!(bundle.len() == home.len() + 1 && bundle.starts_with(&home));
+        assert!(matches!(
+            self.lookup_node_inner(&bundle),
+            Some(FsNode::Directory { writeable: None, .. })
+        ));
+        self.legacy_bundle_resource_root = Some(bundle_path.to_owned());
+        log!("Legacy read-only bundle resource paths enabled for {bundle_path:?}");
+    }
+
+    /// Resolve a missing directory below the sandbox home to a real, read-only
+    /// resource in the app bundle. All matching is in normalized guest paths:
+    /// no host filesystem search, and no fallback into Documents/Library/tmp.
+    fn legacy_bundle_resource_alias(&self, path: &GuestPath) -> Option<GuestPathBuf> {
+        let bundle = self.legacy_bundle_resource_root.as_ref()?;
+        let components = resolve_path(path, Some(&self.working_directory));
+        let home = resolve_path(&self.home_directory, None);
+        let relative = components.strip_prefix(home.as_slice())?;
+        let top = *relative.first()?;
+        if matches!(top, "Documents" | "Library" | "tmp")
+            || self.lookup_node_inner(&components[..home.len() + 1]).is_some()
+        {
+            return None;
+        }
+
+        let mut canonical = resolve_path(bundle, None);
+        canonical.push(top);
+        // Only mirror actual resource directories, never top-level app files.
+        if !matches!(
+            self.lookup_node_inner(&canonical),
+            Some(FsNode::Directory { writeable: None, .. })
+        ) {
+            return None;
+        }
+        canonical.extend_from_slice(&relative[1..]);
+        match self.lookup_node_inner(&canonical) {
+            Some(FsNode::Directory { writeable: None, .. })
+            | Some(FsNode::File { writeable: false, .. }) => {
+                Some(GuestPathBuf::from(format!("/{}", canonical.join("/"))))
+            }
+            _ => None,
         }
     }
 
@@ -727,6 +781,8 @@ impl Fs {
 
     /// Attempts to change the working directory.
     pub fn change_working_directory(&mut self, new_path: &GuestPath) -> Result<&GuestPath, ()> {
+        let alias = self.legacy_bundle_resource_alias(new_path);
+        let new_path = alias.as_deref().unwrap_or(new_path);
         let resolved = resolve_path(new_path, Some(&self.working_directory));
         if !matches!(
             self.lookup_node_inner(&resolved),
@@ -767,7 +823,15 @@ impl Fs {
 
     /// Get the node at a given path, if it exists.
     fn lookup_node(&self, path: &GuestPath) -> Option<&FsNode> {
-        self.lookup_node_inner(&resolve_path(path, Some(&self.working_directory)))
+        let resolved = resolve_path(path, Some(&self.working_directory));
+        if let Some(node) = self.lookup_node_inner(&resolved) {
+            return Some(node);
+        }
+        let alias = self.legacy_bundle_resource_alias(path)?;
+        crate::diagnostics::note("bundle-resource-alias", format_args!(
+            "path={path:?} resolved={alias:?}"
+        ));
+        self.lookup_node_inner(&resolve_path(&alias, None))
     }
 
     /// Get the parent of the node at a given path, if it exists, and return it
@@ -1002,6 +1066,13 @@ impl Fs {
     }
 
     pub fn rename<P: AsRef<GuestPath> + Copy>(&mut self, from: P, to: P) -> Result<(), FsError> {
+        // Alias lookups are for reading only; never let a mutation reach the
+        // actual bundle via this compatibility path.
+        if self.legacy_bundle_resource_alias(from.as_ref()).is_some()
+            || self.legacy_bundle_resource_alias(to.as_ref()).is_some()
+        {
+            return Err(FsError::AccessDenied);
+        }
         let from_node = self
             .lookup_node(from.as_ref())
             .ok_or(FsError::DoesNotExist)?;
@@ -1068,6 +1139,18 @@ impl Fs {
         assert!((!truncate && !create) || write || append);
 
         let path = path.as_ref();
+        let alias = self.legacy_bundle_resource_alias(path);
+        let path = if let Some(ref alias) = alias {
+            if !read || write || append || create || truncate || exclusive {
+                return Err(FsError::AccessDenied);
+            }
+            crate::diagnostics::note("bundle-resource-alias", format_args!(
+                "open path={path:?} resolved={alias:?}"
+            ));
+            alias.as_ref()
+        } else {
+            path
+        };
 
         let (parent_node, new_filename) =
             self.lookup_parent_node(path).ok_or(FsError::DoesNotExist)?;
@@ -1324,5 +1407,67 @@ impl Fs {
             },
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod legacy_bundle_resource_tests {
+    use super::*;
+
+    fn fixture() -> Fs {
+        let bundle = FsNode::dir()
+            .with_child("properties", FsNode::dir()
+                .with_child("resources.xml", FsNode::resource_file("fixture".to_owned())))
+            .with_child("Documents", FsNode::dir()
+                .with_child("hidden.xml", FsNode::resource_file("fixture".to_owned())))
+            .with_child("Info.plist", FsNode::resource_file("fixture".to_owned()));
+        Fs {
+            root: FsNode::dir().with_child("home", FsNode::dir()
+                .with_child("Game.app", bundle)
+                .with_child("Documents", FsNode::dir())),
+            working_directory: GuestPathBuf::from("/".to_owned()),
+            home_directory: GuestPathBuf::from("/home".to_owned()),
+            legacy_bundle_resource_root: None,
+        }
+    }
+
+    #[test]
+    fn resolves_only_existing_bundle_resource_directories_when_enabled() {
+        let mut fs = fixture();
+        let path = GuestPath::new("/home/properties/resources.xml");
+        assert!(!fs.exists(path));
+        fs.enable_legacy_bundle_resource_paths(GuestPath::new("/home/Game.app"));
+        assert_eq!(
+            fs.legacy_bundle_resource_alias(path).unwrap().as_str(),
+            "/home/Game.app/properties/resources.xml"
+        );
+        assert!(fs.is_file(path));
+        assert_eq!(fs.access(path), (true, true, false, false));
+        assert!(fs.is_dir(GuestPath::new("/home/properties")));
+        assert!(!fs.exists(GuestPath::new("/home/properties/missing.xml")));
+        assert!(!fs.exists(GuestPath::new("/home/Info.plist")));
+        assert!(!fs.exists(GuestPath::new("/home/Documents/hidden.xml")));
+        assert!(!fs.exists(GuestPath::new("/other/properties/resources.xml")));
+        assert!(fs.exists(GuestPath::new("/home/Game.app/properties/resources.xml")));
+    }
+
+    #[test]
+    fn redirects_reads_but_rejects_mutation() {
+        let mut fs = fixture();
+        fs.enable_legacy_bundle_resource_paths(GuestPath::new("/home/Game.app"));
+        let directory = GuestPath::new("/home/properties");
+        let file = GuestPath::new("/home/properties/resources.xml");
+        let mut options = GuestOpenOptions::new();
+        options.read();
+        assert!(fs.open_with_options(directory, options).is_ok());
+        let mut options = GuestOpenOptions::new();
+        options.write().create().truncate();
+        assert!(matches!(fs.open_with_options(file, options), Err(FsError::AccessDenied)));
+        assert!(matches!(
+            fs.rename(file, GuestPath::new("/home/Documents/new.xml")),
+            Err(FsError::AccessDenied)
+        ));
+        assert_eq!(fs.change_working_directory(directory).unwrap().as_str(), "/home/Game.app/properties");
+        assert!(fs.is_file(GuestPath::new("resources.xml")));
     }
 }

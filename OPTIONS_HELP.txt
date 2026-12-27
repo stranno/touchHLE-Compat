@@ -265,6 +265,12 @@ Other options:
         Also enables compatibility diagnostics. Use --compat-trace to restore
         full history, or --no-compat-trace to turn diagnostics off.
 
+    --legacy-bundle-resource-paths / --no-legacy-bundle-resource-paths
+        Allow missing read-only resource directories under an app's sandbox
+        home to resolve to existing directories inside its own app bundle.
+        Never shadow sandbox data, alias the executable or allow writes.
+        Disabled by default except in the per-app compatibility profile.
+
     --legacy-ui-layout / --no-legacy-ui-layout
         Expand legacy fullscreen 320x460 NIB views to 320x480 when the
         application hides the status bar; use transparent default text

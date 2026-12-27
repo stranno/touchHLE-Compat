@@ -246,3 +246,6 @@ com.ea.nfshp.ipad.inc: --force-composition
 
 # Local diagnostic profile: summarized metrics and opt-in legacy compatibility.
 com.nny.snowcraftgame: --no-compat-trace --legacy-2d-audio --legacy-ui-layout --legacy-frame-pacing --legacy-gpu-composition --legacy-objc-cache
+
+# Bejeweled 2 (2008): resources requested under the sandbox home rather than the app bundle.
+com.popcap.bejeweled2: --legacy-bundle-resource-paths

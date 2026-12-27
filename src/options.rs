@@ -57,6 +57,7 @@ pub struct Options {
     pub compat_trace: bool,
     pub compat_trace_detailed: bool,
     pub legacy_ui_layout: bool,
+    pub legacy_bundle_resource_paths: bool,
     pub legacy_frame_pacing: bool,
     pub legacy_gpu_composition: bool,
     pub legacy_objc_cache: bool,
@@ -97,6 +98,7 @@ impl Default for Options {
             compat_trace: false,
             compat_trace_detailed: true,
             legacy_ui_layout: false,
+            legacy_bundle_resource_paths: false,
             legacy_frame_pacing: false,
             legacy_gpu_composition: false,
             legacy_objc_cache: false,
@@ -247,6 +249,10 @@ impl Options {
         } else if arg == "--compat-summary" {
             self.compat_trace = true;
             self.compat_trace_detailed = false;
+        } else if arg == "--legacy-bundle-resource-paths" {
+            self.legacy_bundle_resource_paths = true;
+        } else if arg == "--no-legacy-bundle-resource-paths" {
+            self.legacy_bundle_resource_paths = false;
         } else if arg == "--legacy-ui-layout" {
             self.legacy_ui_layout = true;
         } else if arg == "--no-legacy-ui-layout" {
