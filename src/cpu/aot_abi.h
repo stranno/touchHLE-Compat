@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-#define AOT_ABI_VERSION 1u
+#define AOT_ABI_VERSION 2u
 #define AOT_CPSR_T UINT32_C(0x20)
 #define AOT_CPSR_IT_MASK UINT32_C(0x0600fc00)
 
@@ -36,12 +36,14 @@ typedef struct AotState {
  * anything requiring the original engine. Successful reads must be side-
  * effect-free (multiple reads may be staged before a POP commits registers;
  * a narrow load may read its enclosing word only if the entire word is safe).
- * No native guest pointer casts. Multi-word stores are not atomic in ABI v1.
+ * No native guest pointer casts. write_words is optional, and must commit
+ * all contiguous words or none; values are in increasing address order.
  */
 typedef struct AotMemory {
     void *context;
     int (*read32)(void *context, uint32_t address, uint32_t *value);
     int (*write32)(void *context, uint32_t address, uint32_t value);
+    int (*write_words)(void *context, uint32_t address, const uint32_t *values, uint32_t count);
 } AotMemory;
 
 enum AotExit {

@@ -134,6 +134,13 @@ static inline int aot_write32(const AotMemory *m, uint32_t address, uint32_t val
         m->write32(m->context, address, value) == 1;
 }
 
+static inline int aot_write_words(const AotMemory *m, uint32_t address,
+                                  const uint32_t *values, uint32_t count) {
+    return !(address & 3u) && count >= 1u && count <= 9u &&
+        address <= UINT32_MAX - 4u * (count - 1u) &&
+        m && m->write_words && m->write_words(m->context, address, values, count) == 1;
+}
+
 /* Return false for the architecturally unpredictable ARM target ending in
  * binary 10; the caller then falls back before changing any guest registers.
  */

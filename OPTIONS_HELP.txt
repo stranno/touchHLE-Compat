@@ -256,7 +256,8 @@ Other options:
     --aot-memory-test / --no-aot-memory-test
         Run an isolated original Thumb memory fixture through AOT and Dynarmic
         in callback and direct-memory modes before app initialization. Compare
-        registers, CPSR and RAM at budget, fallback and resume boundaries.
+        registers, CPSR and RAM including atomic PUSH, fallback and resume.
+        Log synthetic Dynarmic tick calibration and AOT/JIT handoff timings.
         Disabled by default; real guest execution remains Dynarmic-only.
 
     --aot-profile / --no-aot-profile

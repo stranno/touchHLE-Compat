@@ -8,7 +8,7 @@
 #include "aot_ops.h"
 
 AOT_EXPORT uint32_t aot_abi_version(void) { return AOT_ABI_VERSION; }
-AOT_EXPORT const char *aot_image_sha256(void) { return "3d79f1b0de29f56a0d35ce9039127648b64fba76b8f462c7fc35b3a3241efee2"; }
+AOT_EXPORT const char *aot_image_sha256(void) { return "89869df0ae6c99ccbc6b111c0b94c22b53ce60705ee75560610b306f88b207f2"; }
 AOT_EXPORT uint32_t aot_image_text_base(void) { return UINT32_C(0x00001000); }
 
 static int block_thumb_00001200(AotState *s, const AotMemory *m, uint32_t *remaining) {
@@ -60,9 +60,10 @@ static int block_thumb_00001200(AotState *s, const AotMemory *m, uint32_t *remai
     /* guest 0x0000120a */
     {
         uint32_t sp = s->r[13];
-        if ((sp & 3u) || sp < 4u) return AOT_FALLBACK;
-        if (!aot_write32(m, sp - 4u, s->r[2])) return AOT_FALLBACK;
-        s->r[13] = sp - 4u;
+        if ((sp & 3u) || sp < 12u) return AOT_FALLBACK;
+        const uint32_t values[3] = { s->r[2], s->r[3], s->r[14] };
+        if (!aot_write_words(m, sp - 12u, values, 3u)) return AOT_FALLBACK;
+        s->r[13] = sp - 12u;
         s->r[15] = UINT32_C(0x0000120c);
         --*remaining;
     }
@@ -70,11 +71,17 @@ static int block_thumb_00001200(AotState *s, const AotMemory *m, uint32_t *remai
     /* guest 0x0000120c */
     {
         uint32_t sp = s->r[13];
-        if ((sp & 3u) || sp > UINT32_MAX - 4u) return AOT_FALLBACK;
+        if ((sp & 3u) || sp > UINT32_MAX - 12u) return AOT_FALLBACK;
         uint32_t value_0;
         if (!aot_read32(m, sp + 0u, &value_0)) return AOT_FALLBACK;
+        uint32_t value_1;
+        if (!aot_read32(m, sp + 4u, &value_1)) return AOT_FALLBACK;
+        uint32_t value_2;
+        if (!aot_read32(m, sp + 8u, &value_2)) return AOT_FALLBACK;
         s->r[3] = value_0;
-        s->r[13] = sp + 4u;
+        s->r[6] = value_1;
+        s->r[7] = value_2;
+        s->r[13] = sp + 12u;
         s->r[15] = UINT32_C(0x0000120e);
         --*remaining;
     }
@@ -104,6 +111,348 @@ static int block_thumb_00001218(AotState *s, const AotMemory *m, uint32_t *remai
         --*remaining;
     }
     return AOT_CONTINUE;
+}
+
+static int block_thumb_00001280(AotState *s, const AotMemory *m, uint32_t *remaining) {
+    (void)m;
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001280 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x00001282);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001282 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x00001284);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001284 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x00001286);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001286 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x00001288);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001288 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x0000128a);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000128a */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x0000128c);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000128c */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x0000128e);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000128e */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x00001290);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001290 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x00001292);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001292 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x00001294);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001294 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x00001296);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001296 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x00001298);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x00001298 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x0000129a);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000129a */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x0000129c);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000129c */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x0000129e);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x0000129e */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012a0);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012a0 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012a2);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012a2 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012a4);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012a4 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012a6);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012a6 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012a8);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012a8 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012aa);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012aa */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012ac);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012ac */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012ae);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012ae */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012b0);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012b0 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012b2);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012b2 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012b4);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012b4 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012b6);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012b6 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012b8);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012b8 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012ba);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012ba */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012bc);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012bc */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012be);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012be */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012c0);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012c0 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012c2);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012c2 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012c4);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012c4 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012c6);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012c6 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012c8);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012c8 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012ca);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012ca */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012cc);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012cc */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012ce);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012ce */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012d0);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012d0 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012d2);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012d2 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012d4);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012d4 */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012d6);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012d6 */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012d8);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012d8 */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012da);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012da */
+    {
+        s->r[0] = aot_alu(s, AOT_ADD, s->r[0], UINT32_C(0x00000001), 1, -1);
+        s->r[15] = UINT32_C(0x000012dc);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012dc */
+    {
+        s->r[0] = aot_alu(s, AOT_EOR, s->r[0], s->r[1], 1, -1);
+        s->r[15] = UINT32_C(0x000012de);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    /* guest 0x000012de */
+    {
+        s->r[2] = aot_shift(s, AOT_LSL, s->r[0], 1u);
+        s->r[15] = UINT32_C(0x000012e0);
+        --*remaining;
+    }
+    if (*remaining == 0u) return AOT_BUDGET;
+    return AOT_FALLBACK;
 }
 
 static int block_thumb_00001214(AotState *s, const AotMemory *m, uint32_t *remaining) {
@@ -151,6 +500,7 @@ AOT_EXPORT int aot_execute_block(AotState *s, const AotMemory *m, uint32_t *rema
         case UINT32_C(0x00001201): return block_thumb_00001200(s, m, remaining);
         case UINT32_C(0x00001215): return block_thumb_00001214(s, m, remaining);
         case UINT32_C(0x00001219): return block_thumb_00001218(s, m, remaining);
+        case UINT32_C(0x00001281): return block_thumb_00001280(s, m, remaining);
         default: return AOT_FALLBACK;
     }
 }

@@ -76,6 +76,32 @@ impl<'a> Transaction<'a> {
         true
     }
 
+    /// Preflight the entire batch before touching the overlay. Distinct,
+    /// monotonically increasing addresses cannot alias each other.
+    pub(super) fn write_words(&mut self, address: u32, values: &[u32]) -> bool {
+        if values.is_empty() || values.len() > 9 { return false; }
+        let mut offsets = [0usize; 9];
+        let mut new_count = 0usize;
+        for i in 0..values.len() {
+            let Some(addr) = address.checked_add(4 * i as u32) else { return false; };
+            let Some(offset) = self.offset(addr, true) else { return false; };
+            offsets[i] = offset;
+            if !self.writes[..self.count].iter().any(|w| w.offset == offset) {
+                new_count += 1;
+            }
+        }
+        if new_count > MAX_WRITES - self.count { return false; }
+        for (&offset, &value) in offsets.iter().zip(values) {
+            if let Some(w) = self.writes[..self.count].iter_mut().find(|w| w.offset == offset) {
+                w.value = value;
+            } else {
+                self.writes[self.count] = Write { offset, value };
+                self.count += 1;
+            }
+        }
+        true
+    }
+
     pub(super) fn has_writes(&self) -> bool { self.count != 0 }
 
     /// The offsets were checked against this same exclusively borrowed slice.
@@ -121,6 +147,27 @@ mod tests {
             assert_eq!(tx.read32(0x1004), Some(1));
         }
         assert!(bytes.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn atomic_batch_preserves_prior_overlay_on_bounds_and_capacity_failure() {
+        let mut bytes = [0u8; 512];
+        let mut tx = Transaction::new(&mut bytes, 0x1000, 0x1000..0x1004, 0x1004..0x1200).unwrap();
+        assert!(tx.write32(0x11fc, 42));
+        assert!(!tx.write_words(0x11fc, &[99, 100]));
+        assert_eq!(tx.read32(0x11fc), Some(42));
+        for i in 0..62 {
+            assert!(tx.write32(0x1004 + i * 4, 1));
+        }
+        // One slot left: overlapping first word must also remain unchanged.
+        assert!(!tx.write_words(0x10f8, &[10, 20, 30]));
+        assert_eq!(tx.read32(0x10f8), Some(1));
+        assert_eq!(tx.read32(0x10fc), Some(0));
+        assert!(tx.write_words(0x10f8, &[10, 20]));
+        assert_eq!(tx.read32(0x10f8), Some(10));
+        assert_eq!(tx.read32(0x10fc), Some(20));
+        assert!(!tx.write_words(u32::MAX - 3, &[1, 2]));
+        tx.commit();
     }
 
     #[test]

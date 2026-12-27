@@ -80,6 +80,114 @@ fn compare(cpu: &Cpu, mem: &Mem, expected: &Snapshot, label: &str) -> Result<(),
     Ok(())
 }
 
+const TICK_BUDGET: u64 = 10_000;
+const BENCH_ITERATIONS: u32 = 1_000;
+const BENCH_TRIALS: usize = 3;
+
+/// Run with a generous scheduler budget to a known synthetic SVC.
+/// Unlike Step, Run returns the actual remaining Dynarmic tick budget.
+/// Reject exhausted budgets, unexpected traps, or lack of progress.
+fn run_until_svc(cpu: &mut Cpu, mem: &mut Mem, remaining: &mut u64) -> Result<(), String> {
+    for _ in 0..8 {
+        if *remaining == 0 { return Err("synthetic run exhausted tick budget".into()); }
+        let before = *remaining;
+        let result = cpu.run_or_step(mem, Some(remaining));
+        if *remaining > before { return Err("Dynarmic increased tick budget".into()); }
+        match result {
+            CpuState::Svc(0) if *remaining > 0 => return Ok(()),
+            CpuState::Normal if *remaining < before => {},
+            other => return Err(format!("unexpected synthetic run result {other:?}")),
+        }
+    }
+    Err("synthetic run did not reach SVC".into())
+}
+
+fn suffix_ticks(cpu: &mut Cpu, mem: &mut Mem, start: &Snapshot, end: &Snapshot) -> Result<u64, String> {
+    reset(cpu, mem, start)?;
+    let mut remaining = TICK_BUDGET;
+    run_until_svc(cpu, mem, &mut remaining)?;
+    compare(cpu, mem, end, "Dynarmic suffix")?;
+    Ok(TICK_BUDGET - remaining)
+}
+
+fn charge(remaining: &mut u64, ticks: u64) -> Result<(), String> {
+    *remaining = remaining.checked_sub(ticks).ok_or("synthetic tick budget underflow")?;
+    Ok(())
+}
+
+fn memory_hybrid(cpu: &mut Cpu, mem: &mut Mem) -> Result<(), String> {
+    if step_aot(cpu, mem, 32)? != (bridge::Exit::Continue, 8)
+        || step_aot(cpu, mem, 32)? != (bridge::Exit::Fallback, 1) {
+        return Err("unexpected synthetic hybrid prefix".into());
+    }
+    step_dynarmic(cpu, mem, 1)?;
+    if step_aot(cpu, mem, 32)? != (bridge::Exit::Continue, 2) {
+        return Err("unexpected synthetic hybrid resume".into());
+    }
+    Ok(())
+}
+
+fn register_hybrid(cpu: &mut Cpu, mem: &mut Mem) -> Result<(), String> {
+    if step_aot(cpu, mem, 64)? != (bridge::Exit::Fallback, bridge::BENCH_INSTRUCTIONS) {
+        return Err("unexpected synthetic register chain".into());
+    }
+    Ok(())
+}
+
+type Hybrid = fn(&mut Cpu, &mut Mem) -> Result<(), String>;
+
+/// Same initial registers for both paths, one SVC on each invocation.
+/// The memory fixture overwrites every mutable word it reads, so no whole
+/// window copy is included in timed loops; compare the final state/RAM.
+fn timed_trial(cpu: &mut Cpu, mem: &mut Mem, initial: &Snapshot, expected: &Snapshot,
+               hybrid: Option<Hybrid>) -> Result<f64, String> {
+    reset(cpu, mem, initial)?;
+    let start = std::time::Instant::now();
+    for _ in 0..BENCH_ITERATIONS {
+        set_state(cpu, &initial.state);
+        if let Some(run) = hybrid { run(cpu, mem)?; }
+        let mut ticks = TICK_BUDGET;
+        run_until_svc(cpu, mem, &mut ticks)?;
+    }
+    let elapsed = start.elapsed().as_secs_f64() * 1e9 / f64::from(BENCH_ITERATIONS);
+    compare(cpu, mem, expected, "benchmark final state")?;
+    Ok(elapsed)
+}
+
+fn benchmark(cpu: &mut Cpu, mem: &mut Mem, direct: bool, label: &str,
+             initial: &Snapshot, end: &Snapshot, hybrid: Hybrid) -> Result<(), String> {
+    // Warm both translation caches/dispatch paths outside timing.
+    for path in [None, Some(hybrid)] {
+        reset(cpu, mem, initial)?;
+        for _ in 0..100 {
+            set_state(cpu, &initial.state);
+            if let Some(run) = path { run(cpu, mem)?; }
+            let mut ticks = TICK_BUDGET;
+            run_until_svc(cpu, mem, &mut ticks)?;
+        }
+        compare(cpu, mem, end, "benchmark warmup")?;
+    }
+    let mut jit = [0.0; BENCH_TRIALS];
+    let mut native = [0.0; BENCH_TRIALS];
+    for i in 0..BENCH_TRIALS {
+        // Alternate ordering to reduce systematic warmup/thermal bias.
+        if i % 2 == 0 {
+            jit[i] = timed_trial(cpu, mem, initial, end, None)?;
+            native[i] = timed_trial(cpu, mem, initial, end, Some(hybrid))?;
+        } else {
+            native[i] = timed_trial(cpu, mem, initial, end, Some(hybrid))?;
+            jit[i] = timed_trial(cpu, mem, initial, end, None)?;
+        }
+    }
+    jit.sort_by(|a, b| a.total_cmp(b));
+    native.sort_by(|a, b| a.total_cmp(b));
+    let j = jit[BENCH_TRIALS / 2];
+    let n = native[BENCH_TRIALS / 2];
+    log!("AOT_BENCH direct_memory_access={direct} case={label} iterations={} trials={} jit_ns={j:.1} hybrid_ns={n:.1} speedup={:.3} jit_range_ns={:.1}..{:.1} hybrid_range_ns={:.1}..{:.1}",
+         BENCH_ITERATIONS, BENCH_TRIALS, j / n, jit[0], jit[BENCH_TRIALS-1], native[0], native[BENCH_TRIALS-1]);
+    Ok(())
+}
+
 fn run_mode(direct: bool) -> Result<(), String> {
     bridge::verify_memory_fixture()?;
     // Separate virtual address space; all pages used here are explicitly
@@ -126,6 +234,20 @@ fn run_mode(direct: bool) -> Result<(), String> {
     }
     compare(&cpu, &mem, &after_three, "budget")?;
 
+    // Deny the PUSH after five valid instructions, preserving their writes
+    // and leaving SP/PC exactly at the unexecuted multi-word instruction.
+    reset(&mut cpu, &mut mem, &initial)?;
+    cpu.regs_mut()[Cpu::SP] = DATA + 8;
+    let denied_initial = snapshot(&cpu, &mem)?;
+    step_dynarmic(&mut cpu, &mut mem, 5)?;
+    let denied_prefix = snapshot(&cpu, &mem)?;
+    reset(&mut cpu, &mut mem, &denied_initial)?;
+    if step_aot(&mut cpu, &mut mem, 32)? != (bridge::Exit::Fallback, 5) {
+        return Err("expected denied atomic PUSH".into());
+    }
+    compare(&cpu, &mem, &denied_prefix, "denied multi-word PUSH")?;
+    log!("AOT_MEMORY atomic PUSH PASS direct_memory_access={direct}");
+
     // Then exercise actual handoff to Dynarmic at the denied gap access.
     reset(&mut cpu, &mut mem, &initial)?;
     if step_aot(&mut cpu, &mut mem, 32)? != (bridge::Exit::Continue, 8) {
@@ -142,6 +264,81 @@ fn run_mode(direct: bool) -> Result<(), String> {
         return Err("unexpected native resume exit".into());
     }
     compare(&cpu, &mem, &after_return, "resume AOT and return")?;
+    // Measure real Run tick deltas from each verified step boundary to the
+    // same SVC. Differences are a fixture-specific accounting experiment,
+    // not proof of per-instruction tick costs for arbitrary guest code.
+    reset(&mut cpu, &mut mem, &after_return)?;
+    let mut ticks = TICK_BUDGET;
+    run_until_svc(&mut cpu, &mut mem, &mut ticks)?;
+    let end = snapshot(&cpu, &mem)?;
+    let boundaries = [&initial, &after_three, &after_block, &after_prefix, &after_fallback, &after_return];
+    let mut suffix = [0u64; 6];
+    for (i, start) in boundaries.iter().enumerate() {
+        suffix[i] = suffix_ticks(&mut cpu, &mut mem, start, &end)?;
+    }
+    let measured = [suffix[0].checked_sub(suffix[1]), suffix[1].checked_sub(suffix[2]),
+                    suffix[2].checked_sub(suffix[3]), suffix[3].checked_sub(suffix[4]),
+                    suffix[4].checked_sub(suffix[5])];
+    let unit_model = measured == [Some(3), Some(5), Some(1), Some(1), Some(2)];
+    log!("AOT_TICKS direct_memory_access={direct} case=memory_handoff suffix_ticks={suffix:?} segment_ticks={measured:?} segment_instructions=[3,5,1,1,2] svc_ticks={} unit_model={unit_model}", suffix[5]);
+
+    // Re-run the hybrid with a separate instruction quota and measured tick
+    // charges, only if suffix costs are monotonic. The fallback Step does
+    // not expose a counter; its charge is inferred from the suffix runs.
+    if let [Some(a), Some(b), Some(c), Some(d), Some(e)] = measured {
+        reset(&mut cpu, &mut mem, &initial)?;
+        let mut remaining = TICK_BUDGET;
+        if step_aot(&mut cpu, &mut mem, 32)? != (bridge::Exit::Continue, 8) {
+            return Err("tick calibration first block mismatch".into());
+        }
+        charge(&mut remaining, a + b)?;
+        if step_aot(&mut cpu, &mut mem, 32)? != (bridge::Exit::Fallback, 1) {
+            return Err("tick calibration prefix mismatch".into());
+        }
+        charge(&mut remaining, c)?;
+        step_dynarmic(&mut cpu, &mut mem, 1)?;
+        charge(&mut remaining, d)?;
+        if step_aot(&mut cpu, &mut mem, 32)? != (bridge::Exit::Continue, 2) {
+            return Err("tick calibration resume mismatch".into());
+        }
+        charge(&mut remaining, e)?;
+        run_until_svc(&mut cpu, &mut mem, &mut remaining)?;
+        compare(&cpu, &mem, &end, "tick-accounted hybrid")?;
+        let hybrid_ticks = TICK_BUDGET - remaining;
+        let matched = hybrid_ticks == suffix[0];
+        log!("AOT_TICKS direct_memory_access={direct} case=memory_handoff accounting_match={matched} jit_ticks={} hybrid_ticks={hybrid_ticks} fallback_step_inferred=true", suffix[0]);
+        if !matched { return Err("synthetic measured tick accounting mismatch".into()); }
+    } else {
+        log!("AOT_TICKS direct_memory_access={direct} case=memory_handoff accounting_skipped=nonmonotonic_suffix");
+    }
+    benchmark(&mut cpu, &mut mem, direct, "memory_handoff", &initial, &end, memory_hybrid)?;
+
+    // Second original program has a long straight register-only prefix.
+    reset(&mut cpu, &mut mem, &initial)?;
+    let mut reg_initial = snapshot(&cpu, &mem)?;
+    reg_initial.state.r[Cpu::PC] = bridge::BENCH_PC;
+    reset(&mut cpu, &mut mem, &reg_initial)?;
+    step_dynarmic(&mut cpu, &mut mem, bridge::BENCH_INSTRUCTIONS)?;
+    let reg_before_svc = snapshot(&cpu, &mem)?;
+    let mut ticks = TICK_BUDGET;
+    run_until_svc(&mut cpu, &mut mem, &mut ticks)?;
+    let reg_end = snapshot(&cpu, &mem)?;
+    let reg_total = suffix_ticks(&mut cpu, &mut mem, &reg_initial, &reg_end)?;
+    let svc = suffix_ticks(&mut cpu, &mut mem, &reg_before_svc, &reg_end)?;
+    let prefix = reg_total.checked_sub(svc);
+    let unit_model = prefix == Some(u64::from(bridge::BENCH_INSTRUCTIONS));
+    log!("AOT_TICKS direct_memory_access={direct} case=register_chain prefix_ticks={prefix:?} prefix_instructions={} svc_ticks={svc} unit_model={unit_model}", bridge::BENCH_INSTRUCTIONS);
+    reset(&mut cpu, &mut mem, &reg_initial)?;
+    register_hybrid(&mut cpu, &mut mem)?;
+    compare(&cpu, &mem, &reg_before_svc, "long native prefix")?;
+    let mut ticks = TICK_BUDGET;
+    if let Some(prefix) = prefix { charge(&mut ticks, prefix)?; }
+    run_until_svc(&mut cpu, &mut mem, &mut ticks)?;
+    compare(&cpu, &mem, &reg_end, "long native prefix SVC")?;
+    if prefix.is_some() && TICK_BUDGET - ticks != reg_total {
+        return Err("synthetic register tick accounting mismatch".into());
+    }
+    benchmark(&mut cpu, &mut mem, direct, "register_chain", &reg_initial, &reg_end, register_hybrid)?;
     Ok(())
 }
 
@@ -150,7 +347,7 @@ pub(super) fn run() -> Result<(), String> {
     // 4GiB virtual address reservations. This is strictly opt-in.
     for direct in [false, true] {
         run_mode(direct).map_err(|e| format!("direct_memory_access={direct}: {e}"))?;
-        log!("AOT_MEMORY differential PASS direct_memory_access={direct} (budget, memory, fallback, resume)");
+        log!("AOT_MEMORY differential PASS direct_memory_access={direct} (budget, atomic PUSH, memory, fallback, resume, tick calibration, benchmark)");
     }
     Ok(())
 }
