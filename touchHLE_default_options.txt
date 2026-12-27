@@ -245,4 +245,4 @@ com.ea.nfshp.ipad.bv: --force-composition
 com.ea.nfshp.ipad.inc: --force-composition
 
 # Local diagnostic profile: summarized metrics and opt-in legacy compatibility.
-com.nny.snowcraftgame: --compat-trace --legacy-2d-audio --compat-summary --legacy-ui-layout --legacy-frame-pacing --legacy-gpu-composition --legacy-objc-cache
+com.nny.snowcraftgame: --no-compat-trace --legacy-2d-audio --legacy-ui-layout --legacy-frame-pacing --legacy-gpu-composition --legacy-objc-cache

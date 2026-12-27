@@ -15,6 +15,7 @@ if [[ $# == 1 ]]; then
     cp -r ../touchHLE_dylibs touchHLE_windows_bundle/
     cp -r ../touchHLE_fonts touchHLE_windows_bundle/
     cp -r ../touchHLE_default_options.txt touchHLE_windows_bundle/
+    cp ../README.md ../LICENSE ../LICENSE.binary touchHLE_windows_bundle/
     cp ../vendor/libgsm/COPYRIGHT touchHLE_windows_bundle/LICENSE.libgsm.txt
 else
     echo "Incorrect usage."

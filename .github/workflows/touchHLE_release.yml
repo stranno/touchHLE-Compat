@@ -1,11 +1,11 @@
-name: touchHLE compatibility diagnostic
+name: touchHLE SnowCraft compatibility release
 
 # A pushed diagnostic commit builds both targets once unless its commit message
 # contains [android-only] or [windows-only]. Manual retries can select one target.
 # No tag/create/PR builds on this testing branch.
 on:
   push:
-    branches: [legacy-compat-diag]
+    branches: [snowcraft]
   workflow_dispatch:
     inputs:
       platform:
@@ -239,7 +239,11 @@ jobs:
           with ZipFile('touchHLE-Compat-Android-arm64.apk') as apk:
               for name in ('lib/arm64-v8a/libtouchHLE.so', 'lib/arm64-v8a/libSDL2.so', 'assets/touchHLE_default_options.txt', 'assets/LICENSE.libgsm.txt'):
                   assert name in apk.namelist(), name
-              assert b'com.nny.snowcraftgame: --compat-trace' in apk.read('assets/touchHLE_default_options.txt')
+              profile = next(line for line in apk.read('assets/touchHLE_default_options.txt').splitlines() if line.startswith(b'com.nny.snowcraftgame:'))
+              flags = set(profile.split()[1:])
+              assert {b'--no-compat-trace', b'--legacy-2d-audio', b'--legacy-ui-layout',
+                      b'--legacy-frame-pacing', b'--legacy-gpu-composition', b'--legacy-objc-cache'} <= flags
+              assert not {b'--compat-trace', b'--compat-summary'} & flags
           PY
           "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs touchHLE-Compat-Android-arm64.apk | tee "$RUNNER_TEMP/touchhle-apk-signature.txt"
           actual="$(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/touchhle-apk-signature.txt" | tr '[:upper:]' '[:lower:]')"
