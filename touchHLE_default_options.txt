@@ -256,5 +256,5 @@ com.ea.tetris: --movie-rotation=90
 # Scrabble (2008): sideways intro; splash timeout expects a finish notification on stop.
 com.ea.scrabble: --movie-rotation=90 --legacy-movie-stop-notify
 
-# Sudoku (2008): the intro has sideways picture data and no rotation metadata.
-com.ea.sudoku: --movie-rotation=90
+# Sudoku (2008): sideways intro; splash timeout expects a finish notification on stop.
+com.ea.sudoku: --movie-rotation=90 --legacy-movie-stop-notify
