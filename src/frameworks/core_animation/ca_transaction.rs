@@ -14,6 +14,13 @@ use crate::objc::{id, nil, objc_classes, release, retain, ClassExports};
 use crate::Environment;
 use crate::{msg, msg_class};
 
+const DEFAULT_ANIMATION_DURATION: CFTimeInterval = 0.25;
+
+fn default_timing_function(env: &mut Environment) -> id {
+    let name = get_static_str(env, kCAMediaTimingFunctionDefault);
+    msg_class![env; CAMediaTimingFunction functionWithName:name]
+}
+
 #[derive(Default)]
 pub struct ThreadLocalState {
     implicit_transaction: Option<Transaction>,
@@ -44,6 +51,17 @@ impl ThreadLocalState {
             .or(thread_state.implicit_transaction.as_mut())
     }
 
+    /// Transaction properties can be changed even outside an explicit begin/
+    /// commit pair. The first such change creates an implicit transaction for
+    /// the current thread, which the run loop will commit normally.
+    fn ensure_current_transaction_mut(env: &mut Environment) -> &mut Transaction {
+        if Self::get_current_transaction(env).is_none() {
+            let transaction = Transaction::new(env);
+            Self::get_mut(env).implicit_transaction = Some(transaction);
+        }
+        Self::get_current_transaction_mut(env).unwrap()
+    }
+
     pub fn add_animation(env: &mut Environment, layer: id, animation: id) {
         let layer_class = msg![env; layer class];
         let ca_layer = env.objc.get_known_class("CALayer", &mut env.mem);
@@ -53,15 +71,7 @@ impl ThreadLocalState {
         retain(env, layer);
         retain(env, animation);
         assert!(env.objc.class_is_subclass_of(anim_class, ca_animation));
-        if let Some(transaction) = ThreadLocalState::get_current_transaction_mut(env) {
-            transaction.add_animation(layer, animation);
-        } else {
-            let mut transaction = Transaction::new(env);
-            transaction.add_animation(layer, animation);
-            let thread_state = ThreadLocalState::get_mut(env);
-            assert!(thread_state.implicit_transaction.is_none());
-            thread_state.implicit_transaction = Some(transaction);
-        };
+        Self::ensure_current_transaction_mut(env).add_animation(layer, animation);
     }
 
     pub fn commit_implicit_transaction(env: &mut Environment) {
@@ -96,12 +106,12 @@ pub struct Transaction {
 }
 impl Transaction {
     fn new(env: &mut Environment) -> Self {
-        let animation_timing_function_name = get_static_str(env, kCAMediaTimingFunctionDefault);
-        let animation_timing_function =
-            msg_class![env; CAMediaTimingFunction functionWithName:animation_timing_function_name];
+        let animation_timing_function = default_timing_function(env);
+        // An implicit transaction may outlive the caller's autorelease pool.
+        retain(env, animation_timing_function);
         Self {
             disable_actions: false,
-            animation_duration: 0.25,
+            animation_duration: DEFAULT_ANIMATION_DURATION,
             animation_timing_function,
             data: HashMap::default(),
             animations: Vec::default(),
@@ -130,6 +140,7 @@ impl Transaction {
         for (_key, value) in self.data {
             release(env, value);
         }
+        release(env, self.animation_timing_function);
     }
 }
 
@@ -169,14 +180,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     match &*key_string  {
         kCATransactionAnimationDuration => {
             let value: CFTimeInterval = msg![env; value doubleValue];
-            ThreadLocalState::get_current_transaction_mut(env).unwrap().animation_duration = value;
+            ThreadLocalState::ensure_current_transaction_mut(env).animation_duration = value;
         },
         kCATransactionDisableActions => {
             let value: bool = msg![env; value boolValue];
-            ThreadLocalState::get_current_transaction_mut(env).unwrap().disable_actions = value;
+            ThreadLocalState::ensure_current_transaction_mut(env).disable_actions = value;
         },
         kCATransactionAnimationTimingFunction => {
-            let transaction = ThreadLocalState::get_current_transaction_mut(env).unwrap();
+            let transaction = ThreadLocalState::ensure_current_transaction_mut(env);
             let old_value = std::mem::replace(&mut transaction.animation_timing_function, value);
             retain(env, value);
             release(env, old_value);
@@ -185,7 +196,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             unimplemented!();
         },
         _ => {
-            let transaction = ThreadLocalState::get_current_transaction_mut(env).unwrap();
+            let transaction = ThreadLocalState::ensure_current_transaction_mut(env);
             let old_value = transaction.data.insert(key_string.to_string(), value).unwrap_or(nil);
             retain(env, value);
             release(env, old_value);
@@ -196,21 +207,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_string = to_rust_string(env, key);
     let value = match &*key_string {
         kCATransactionAnimationDuration => {
-            let animation_duration = ThreadLocalState::get_current_transaction(env).unwrap().animation_duration;
+            // CALayer addAnimation:forKey: may query this before any
+            // transaction exists. Reading a default need not create one.
+            let animation_duration = ThreadLocalState::get_current_transaction(env)
+                .map_or(DEFAULT_ANIMATION_DURATION, |transaction| transaction.animation_duration);
             msg_class![env; NSNumber numberWithDouble:animation_duration]
         },
         kCATransactionDisableActions => {
-            let disable_actions = ThreadLocalState::get_current_transaction(env).unwrap().disable_actions;
+            let disable_actions = ThreadLocalState::get_current_transaction(env)
+                .is_some_and(|transaction| transaction.disable_actions);
             msg_class![env; NSNumber numberWithBool:disable_actions]
         },
         kCATransactionAnimationTimingFunction => {
-            ThreadLocalState::get_current_transaction(env).unwrap().animation_timing_function
+            match ThreadLocalState::get_current_transaction(env) {
+                Some(transaction) => transaction.animation_timing_function,
+                None => default_timing_function(env),
+            }
         },
         kCATransactionCompletionBlock => {
             unimplemented!()
         },
         _ => {
-            ThreadLocalState::get_current_transaction(env).unwrap().data.get(&*key_string).cloned().unwrap_or(nil)
+            ThreadLocalState::get_current_transaction(env)
+                .and_then(|transaction| transaction.data.get(&*key_string).copied())
+                .unwrap_or(nil)
         }
     };
     log_dbg!("[CATransaction valueForKey:{:?} ({})] => {:?}", key, key_string, value);
