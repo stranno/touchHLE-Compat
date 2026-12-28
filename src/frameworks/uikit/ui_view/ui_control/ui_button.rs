@@ -5,7 +5,7 @@
  */
 //! `UIButton`.
 
-use super::{UIControlState, UIControlStateNormal};
+use super::{UIControlState, UIControlStateHighlighted, UIControlStateNormal};
 use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
 use crate::frameworks::core_graphics::cg_geometry::CGSizeZero;
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
@@ -146,10 +146,24 @@ fn layout_button_content(env: &mut Environment, button: id) {
 }
 
 fn update(env: &mut Environment, this: id) {
+    let background_image: id = msg![env; this currentBackgroundImage];
+    let state: UIControlState = msg![env; this state];
+    let host = env.objc.borrow::<UIButtonHostObject>(this);
+    let rounded = host.type_ == UIButtonTypeRoundedRect;
+    let default_press =
+        rounded && state & UIControlStateHighlighted != 0 && background_image == nil;
+    let default_press_title = default_press
+        && !host.title_colors_for_states.contains_key(&state)
+        && !host.title_colors_for_states.contains_key(&UIControlStateHighlighted);
+
     let title_label: id = msg![env; this titleLabel];
     let title: id = msg![env; this currentTitle];
     () = msg![env; title_label setText:title];
-    let title_color: id = msg![env; this currentTitleColor];
+    let title_color: id = if default_press_title {
+        msg_class![env; UIColor whiteColor]
+    } else {
+        msg![env; this currentTitleColor]
+    };
     () = msg![env; title_label setTextColor:title_color];
     let shadow_color: id = msg![env; this currentTitleShadowColor];
     () = msg![env; title_label setShadowColor:shadow_color];
@@ -159,8 +173,22 @@ fn update(env: &mut Environment, this: id) {
     () = msg![env; image_view setImage:image];
 
     let background_image_view: id = msg![env; this backgroundImageView];
-    let background_image: id = msg![env; this currentBackgroundImage];
     () = msg![env; background_image_view setImage:background_image];
+    // Rounded system buttons have a default pressed appearance when the
+    // application has not supplied a background image for this state.
+    // Tint the button-owned background view, not the application's own
+    // backgroundColor; it may have been set explicitly.
+    if rounded {
+        let pressed_color: id = if default_press {
+            msg_class![env; UIColor colorWithRed:(0.28 as CGFloat)
+                                              green:(0.43 as CGFloat)
+                                               blue:(0.70 as CGFloat)
+                                              alpha:(1.0 as CGFloat)]
+        } else {
+            nil
+        };
+        () = msg![env; background_image_view setBackgroundColor:pressed_color];
+    }
     layout_button_content(env, this);
 }
 
@@ -177,6 +205,10 @@ fn init_common(env: &mut Environment, this: id) -> id {
 
     let image_view: id = msg_class![env; UIImageView new];
     let background_image_view: id = msg_class![env; UIImageView new];
+
+    for decoration in [title_label, image_view, background_image_view] {
+        () = msg![env; decoration setUserInteractionEnabled:false];
+    }
 
     let host_obj = env.objc.borrow_mut::<UIButtonHostObject>(this);
     host_obj.title_label = title_label;
@@ -200,11 +232,11 @@ fn init_common(env: &mut Environment, this: id) -> id {
 }
 // TODO: refactor this to be a part of common init
 fn set_type(env: &mut Environment, button: id, type_: UIButtonType) {
+    env.objc.borrow_mut::<UIButtonHostObject>(button).type_ = type_;
     match type_ {
         UIButtonTypeCustom => (),
         UIButtonTypeRoundedRect => {
             let bg_color: id = msg_class![env; UIColor whiteColor];
-            // TODO: set blue background image in highlighted state
             // TODO: image highlighting?
             () = msg![env; button setBackgroundColor:bg_color];
             // On the real iPhone OS, this is a semi-dark, desaturated blue.
@@ -214,6 +246,9 @@ fn set_type(env: &mut Environment, button: id, type_: UIButtonType) {
                                        forState:UIControlStateNormal];
             let layer: id = msg![env; button layer];
             () = msg![env; layer setCornerRadius:(10.0 as CGFloat)];
+            let background: id = msg![env; button backgroundImageView];
+            let background_layer: id = msg![env; background layer];
+            () = msg![env; background_layer setCornerRadius:(10.0 as CGFloat)];
             // TODO: set border, once supported
         }
         _ => {
@@ -293,6 +328,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
+    // Preserve UIControl/UIView ownership so their dealloc methods can
+    // detach and release the layer and subviews after the button is removed.
+    let host = env.objc.borrow_mut::<UIButtonHostObject>(this);
+    let superclass = std::mem::take(&mut host.superclass);
+    let fields = std::mem::take(host);
+    host.superclass = superclass;
     let UIButtonHostObject {
         superclass: _,
         type_: _,
@@ -304,7 +345,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         title_shadow_colors_for_states,
         images_for_states,
         background_images_for_states
-    } = std::mem::take(env.objc.borrow_mut(this));
+    } = fields;
 
     release(env, title_label);
     release(env, image_view);
@@ -367,6 +408,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setHighlighted:(bool)highlighted {
     () = msg_super![env; this setHighlighted:highlighted];
     update(env, this);
+}
+// A button keeps tracking the original finger. Moving outside removes its
+// pressed appearance; moving back inside restores it before release.
+- (bool)continueTrackingWithTouch:(id)touch withEvent:(id)event {
+    let tracking: bool = msg_super![env; this continueTrackingWithTouch:touch withEvent:event];
+    if tracking {
+        let point: CGPoint = msg![env; touch locationInView:this];
+        let inside: bool = msg![env; this pointInside:point withEvent:event];
+        let highlighted: bool = msg![env; this isHighlighted];
+        if inside != highlighted {
+            () = msg![env; this setHighlighted:inside];
+        }
+    }
+    tracking
 }
 - (())setAdjustsImageWhenHighlighted:(bool)adjusts {
     todo_objc_setter!(this, adjusts);

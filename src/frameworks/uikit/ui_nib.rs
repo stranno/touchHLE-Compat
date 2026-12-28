@@ -296,7 +296,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    env.objc.dealloc_object(this, &mut env.mem)
+    // initWithCoder: retains the source, destination and label through
+    // UIRuntimeConnection. Release these temporary NIB references after
+    // connecting the (weak) target-action pair. Otherwise a file owner
+    // with several connections can stay alive after the guest releases it.
+    msg_super![env; this dealloc]
 }
 
 @end
