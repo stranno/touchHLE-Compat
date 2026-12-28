@@ -86,6 +86,8 @@ pub fn CGBitmapContextCreate(
         }),
         // TODO: is this the correct default?
         rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+        alpha: 1.0,
+        path: Default::default(),
         font: Ptr::null(),
         font_size: 14.0,
         transform: CGAffineTransformIdentity,
@@ -347,6 +349,7 @@ fn put_pixel(
     pixel: (CGFloat, CGFloat, CGFloat, CGFloat),
     blend: bool,
     blend_mode: CGBlendMode,
+    blend_opaque: bool,
 ) {
     let (x, y) = coords;
     if x < 0 || y < 0 {
@@ -380,6 +383,7 @@ fn put_pixel(
                 pixel.2,
                 pixel.3 + bg_pixel.3 * (1.0 - pixel.3),
             ),
+            _ if blend_opaque => blend_straight(bg_pixel, pixel, blend_mode),
             _ => {
                 assert_eq!(blend_mode, kCGBlendModeNormal); // TODO
                 pixel
@@ -412,6 +416,7 @@ fn put_pixel(
 pub struct CGBitmapContextDrawer<'a> {
     bitmap_info: CGBitmapContextData,
     rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
+    alpha: CGFloat,
     blend_mode: CGBlendMode,
     transform: CGAffineTransform,
     pixels: &'a mut [u8],
@@ -425,6 +430,7 @@ impl CGBitmapContextDrawer<'_> {
         let &CGContextHostObject {
             subclass: CGContextSubclass::CGBitmapContext(bitmap_info),
             rgb_fill_color,
+            alpha,
             transform,
             blend_mode,
             ..
@@ -435,6 +441,7 @@ impl CGBitmapContextDrawer<'_> {
         CGBitmapContextDrawer {
             bitmap_info,
             rgb_fill_color,
+            alpha,
             blend_mode,
             transform,
             pixels,
@@ -470,9 +477,23 @@ impl CGBitmapContextDrawer<'_> {
     pub fn put_pixel(
         &mut self,
         coords: (i32, i32),
-        color: (CGFloat, CGFloat, CGFloat, CGFloat),
+        mut color: (CGFloat, CGFloat, CGFloat, CGFloat),
         blend: bool,
     ) {
+        // Global opacity multiplies source alpha, not the saved fill color.
+        // Match the existing convention of premultiplying before gamma decode.
+        if blend && self.alpha != 1.0 {
+            if self.alpha == 0.0 && self.blend_mode != kCGBlendModeCopy {
+                return;
+            }
+            if matches!(self.bitmap_info.alpha_info,
+                kCGImageAlphaPremultipliedLast | kCGImageAlphaPremultipliedFirst) {
+                color.0 = gamma_decode(gamma_encode(color.0) * self.alpha);
+                color.1 = gamma_decode(gamma_encode(color.1) * self.alpha);
+                color.2 = gamma_decode(gamma_encode(color.2) * self.alpha);
+            }
+            color.3 *= self.alpha;
+        }
         put_pixel(
             &self.bitmap_info,
             self.pixels,
@@ -480,6 +501,7 @@ impl CGBitmapContextDrawer<'_> {
             color,
             blend,
             self.blend_mode,
+            self.alpha != 1.0,
         )
     }
 
@@ -550,6 +572,7 @@ fn test_iter_transformed_pixels() {
                 alpha_info: 0,
             },
             rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+            alpha: 1.0,
             blend_mode: kCGBlendModeNormal,
             transform,
             pixels: &mut [],

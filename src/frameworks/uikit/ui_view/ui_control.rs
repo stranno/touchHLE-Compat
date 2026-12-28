@@ -305,6 +305,21 @@ forControlEvents:(UIControlEvents)events {
     env.objc.borrow_mut::<UIControlHostObject>(this).action_targets.push((target, action, events));
 }
 
+- (())removeTarget:(id)target
+            action:(SEL)action
+   forControlEvents:(UIControlEvents)events {
+    let host_obj = env.objc.borrow_mut::<UIControlHostObject>(this);
+    // nil targets and null selectors are wildcards. Preserve event flags
+    // unrelated to the requested removal.
+    host_obj.action_targets.retain_mut(|(entry_target, entry_action, entry_events)| {
+        if (target == nil || *entry_target == target)
+            && (action.is_null() || *entry_action == action) {
+            *entry_events &= !events;
+        }
+        *entry_events != 0
+    });
+}
+
 - (())sendAction:(SEL)action
               to:(id)target
         forEvent:(id)event { // UIEvent*

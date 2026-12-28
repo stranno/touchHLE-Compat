@@ -633,6 +633,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this_layer insertSublayer:subview_layer below:sibling_layer];
 }
 
+- (())insertSubview:(id)view aboveSubview:(id)sibling {
+    if view == sibling {
+        return;
+    }
+    // Compute the index as it will be after insertSubview:atIndex:
+    // detaches the view from its previous parent (including this one).
+    let subviews = &env.objc.borrow::<UIViewHostObject>(this).subviews;
+    let sibling_index = subviews.iter().position(|&v| v == sibling)
+        .expect("Sibling is not a subview");
+    let index = if subviews[..sibling_index].contains(&view) {
+        sibling_index
+    } else {
+        sibling_index + 1
+    };
+    () = msg![env; this insertSubview:view atIndex:(index as NSInteger)];
+}
+
 - (())bringSubviewToFront:(id)subview {
     if subview == nil {
         // This happens in Touch & Go LITE. It's probably due to the ad classes

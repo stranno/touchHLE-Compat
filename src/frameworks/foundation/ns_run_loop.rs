@@ -12,6 +12,7 @@ use super::{ns_string, ns_timer, NSTimeInterval};
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::environment::ThreadId;
 use crate::frameworks::audio_toolbox::audio_queue::{handle_audio_queue, AudioQueueRef};
+use crate::frameworks::audio_toolbox::audio_services;
 use crate::frameworks::audio_toolbox::audio_unit::{render_audio_unit, AudioUnit};
 use crate::frameworks::core_animation::ca_transaction;
 use crate::frameworks::core_foundation::cf_run_loop::{
@@ -458,6 +459,7 @@ fn run_run_loop_inner(
 
         if is_main_run_loop {
             media_player::handle_players(env);
+            limit_sleep_time(&mut sleep_until, audio_services::handle_completions(env));
             // Run timers first: one may have presented a fresh EAGL frame and
             // postponed periodic composition. Don't redraw stale pixels just
             // before a timer gets the chance to update them.

@@ -16,6 +16,7 @@ use super::cg_color_space::{
 use super::cg_font::{CGFontHostObject, CGFontRef, CGFontRelease, CGFontRetain, CGGlyph};
 use super::cg_geometry::CGPointZero;
 use super::cg_image::CGImageRef;
+use super::cg_path::{CGPathHostObject, CGPathRef, Path};
 use super::{cg_bitmap_context, cg_color, CGFloat, CGPoint, CGRect, CGSize};
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_foundation::{CFRelease, CFRetain, CFTypeRef};
@@ -71,11 +72,14 @@ type ContextState = (
     CGFontRef,                            // font
     CGFloat,                              // font size
     CGBlendMode,                          // blend mode
+    CGFloat,                             // global alpha
 );
 
 pub(super) struct CGContextHostObject {
     pub(super) subclass: CGContextSubclass,
     pub(super) rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
+    pub(super) alpha: CGFloat,
+    pub(super) path: Path,
     pub(super) font: CGFontRef,
     pub(super) font_size: CGFloat,
     /// Current transform.
@@ -200,6 +204,39 @@ fn CGContextSetShadowWithColor(
     );
 }
 
+fn CGContextSetAlpha(env: &mut Environment, context: CGContextRef, alpha: CGFloat) {
+    if alpha.is_finite() {
+        env.objc.borrow_mut::<CGContextHostObject>(context).alpha = alpha.clamp(0.0, 1.0);
+    }
+}
+
+fn CGContextBeginPath(env: &mut Environment, context: CGContextRef) {
+    env.objc.borrow_mut::<CGContextHostObject>(context).path = Path::default();
+}
+
+fn CGContextAddPath(env: &mut Environment, context: CGContextRef, path: CGPathRef) {
+    // Core Graphics copies the path into the current context, applying the
+    // then-current transform. Releasing the original path is safe afterwards.
+    let path = env.objc.borrow::<CGPathHostObject>(path).0.clone();
+    let host_obj = env.objc.borrow_mut::<CGContextHostObject>(context);
+    host_obj.path.append_transformed(&path, host_obj.transform);
+}
+
+fn CGContextClosePath(env: &mut Environment, context: CGContextRef) {
+    env.objc.borrow_mut::<CGContextHostObject>(context).path.close();
+}
+
+fn CGContextFillPath(env: &mut Environment, context: CGContextRef) {
+    let path = std::mem::take(&mut env.objc.borrow_mut::<CGContextHostObject>(context).path);
+    let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
+    let color = drawer.rgb_fill_color();
+    path.fill_spans(drawer.width(), drawer.height(), |y, left, right| {
+        for x in left..right {
+            drawer.put_pixel((x, y), color, true);
+        }
+    });
+}
+
 pub fn CGContextFillRect(env: &mut Environment, context: CGContextRef, rect: CGRect) {
     cg_bitmap_context::fill_rect(env, context, rect, /* clear: */ false);
 }
@@ -276,6 +313,7 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.font,
         host_obj.font_size,
         host_obj.blend_mode,
+        host_obj.alpha,
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
@@ -294,6 +332,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.font = state.2;
     host_obj.font_size = state.3;
     host_obj.blend_mode = state.4;
+    host_obj.alpha = state.5;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -439,6 +478,11 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetGrayStrokeColor(_, _, _)),
     export_c_func!(CGContextSetRGBStrokeColor(_, _, _, _, _)),
     export_c_func!(CGContextSetShadowWithColor(_, _, _, _)),
+    export_c_func!(CGContextSetAlpha(_, _)),
+    export_c_func!(CGContextBeginPath(_)),
+    export_c_func!(CGContextAddPath(_, _)),
+    export_c_func!(CGContextClosePath(_)),
+    export_c_func!(CGContextFillPath(_)),
     export_c_func!(CGContextFillRect(_, _)),
     export_c_func!(CGContextClearRect(_, _)),
     export_c_func!(CGContextClipToRect(_, _)),

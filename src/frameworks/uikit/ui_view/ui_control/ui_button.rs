@@ -6,7 +6,8 @@
 //! `UIButton`.
 
 use super::{UIControlState, UIControlStateNormal};
-use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect, CGSize};
+use crate::frameworks::core_graphics::cg_geometry::CGSizeZero;
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use crate::frameworks::foundation::NSInteger;
 use crate::frameworks::uikit::ui_font::UITextAlignmentCenter;
@@ -53,6 +54,8 @@ pub struct UIButtonHostObject {
     titles_for_states: HashMap<UIControlState, id>,
     /// Values are `UIColor*`
     title_colors_for_states: HashMap<UIControlState, id>,
+    /// Values are `UIColor*`
+    title_shadow_colors_for_states: HashMap<UIControlState, id>,
     /// Values are `UIImage*`
     images_for_states: HashMap<UIControlState, id>,
     /// Values are `UIImage*`
@@ -69,6 +72,7 @@ impl Default for UIButtonHostObject {
             background_image_view: nil,
             titles_for_states: HashMap::new(),
             title_colors_for_states: HashMap::new(),
+            title_shadow_colors_for_states: HashMap::new(),
             images_for_states: HashMap::new(),
             background_images_for_states: HashMap::new(),
         }
@@ -81,6 +85,8 @@ fn update(env: &mut Environment, this: id) {
     () = msg![env; title_label setText:title];
     let title_color: id = msg![env; this currentTitleColor];
     () = msg![env; title_label setTextColor:title_color];
+    let shadow_color: id = msg![env; this currentTitleShadowColor];
+    () = msg![env; title_label setShadowColor:shadow_color];
 
     let image_view: id = msg![env; this imageView];
     let image: id = msg![env; this currentImage];
@@ -98,6 +104,7 @@ fn init_common(env: &mut Environment, this: id) -> id {
     let title_label: id = msg_class![env; UILabel new];
     () = msg![env; title_label setBackgroundColor:bg_color];
     () = msg![env; title_label setTextAlignment:UITextAlignmentCenter];
+    () = msg![env; title_label setShadowOffset:CGSizeZero];
 
     let text_color: id = msg_class![env; UIColor whiteColor];
 
@@ -227,6 +234,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         background_image_view,
         titles_for_states,
         title_colors_for_states,
+        title_shadow_colors_for_states,
         images_for_states,
         background_images_for_states
     } = std::mem::take(env.objc.borrow_mut(this));
@@ -238,6 +246,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, title);
     }
     for (_state, color) in title_colors_for_states {
+        release(env, color);
+    }
+    for (_state, color) in title_shadow_colors_for_states {
         release(env, color);
     }
     for (_state, image) in images_for_states {
@@ -360,6 +371,39 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, old);
     }
     update(env, this);
+}
+
+// Early versions of UIKit expose these directly on UIButton.
+- (id)currentTitleShadowColor {
+    let state: UIControlState = msg![env; this state];
+    msg![env; this titleShadowColorForState:state]
+}
+- (id)titleShadowColorForState:(UIControlState)state {
+    let host_obj = env.objc.borrow::<UIButtonHostObject>(this);
+    host_obj.title_shadow_colors_for_states.get(&state).or_else(|| {
+        host_obj.title_shadow_colors_for_states.get(&UIControlStateNormal)
+    }).copied().unwrap_or(nil)
+}
+- (())setTitleShadowColor:(id)color
+                  forState:(UIControlState)state {
+    retain(env, color);
+    let old = env.objc.borrow_mut::<UIButtonHostObject>(this)
+        .title_shadow_colors_for_states.insert(state, color);
+    if let Some(old) = old {
+        release(env, old);
+    }
+    update(env, this);
+}
+- (CGSize)titleShadowOffset {
+    let label: id = msg![env; this titleLabel];
+    let offset: CGSize = msg![env; label shadowOffset];
+    // UIButton's deprecated accessor uses positive-up coordinates.
+    CGSize { width: offset.width, height: -offset.height }
+}
+- (())setTitleShadowOffset:(CGSize)offset {
+    let label: id = msg![env; this titleLabel];
+    let label_offset = CGSize { width: offset.width, height: -offset.height };
+    () = msg![env; label setShadowOffset:label_offset];
 }
 
 - (id)currentImage {

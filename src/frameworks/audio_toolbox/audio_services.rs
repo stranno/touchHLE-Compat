@@ -6,6 +6,9 @@
 //! `AudioServices.h` (Audio Services)
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::abi::{CallFromHost, GuestFunction};
 
 use crate::audio::openal as al;
 use crate::audio::openal::al_types::*;
@@ -16,6 +19,11 @@ use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::carbon_core::OSStatus;
 use crate::frameworks::core_audio_types::{fourcc, AudioStreamBasicDescription};
 use crate::frameworks::core_foundation::cf_url::CFURLRef;
+use crate::frameworks::core_foundation::cf_run_loop::{
+    CFRunLoopGetMain, CFRunLoopRef, kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
+};
+use crate::frameworks::core_foundation::cf_string::CFStringRef;
+use crate::frameworks::foundation::ns_string;
 use crate::frameworks::foundation::ns_url::to_rust_path;
 use crate::mem::{GuestUSize, MutPtr, MutVoidPtr};
 use crate::{audio, Environment};
@@ -30,9 +38,17 @@ const kAudioServicesSystemSoundUnspecifiedError: OSStatus = -1500;
 
 const INITIAL_SYSTEM_SOUND_ID: SystemSoundID = 0x1001;
 
+#[derive(Copy, Clone)]
+struct Completion {
+    callback: GuestFunction,
+    client_data: MutVoidPtr,
+}
+
 struct SystemSoundData {
     al_source: ALuint,
     al_buffer: ALuint,
+    completion: Option<Completion>,
+    awaiting_completion: bool,
 }
 
 pub struct State {
@@ -115,6 +131,8 @@ fn AudioServicesCreateSystemSoundID(
     let sys_data = SystemSoundData {
         al_source,
         al_buffer,
+        completion: None,
+        awaiting_completion: false,
     };
     state.sounds.insert(state.data_top, sys_data);
     env.mem.write(out_system_sound_id, state.data_top);
@@ -149,7 +167,9 @@ fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSound
         if let Some(SystemSoundData {
             al_source,
             al_buffer: _,
-        }) = state.sounds.get(&sys_sound_id)
+            completion,
+            awaiting_completion,
+        }) = state.sounds.get_mut(&sys_sound_id)
         {
             unsafe {
                 let al_source = *al_source;
@@ -164,6 +184,7 @@ fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSound
                     al_state
                 );
             }
+            *awaiting_completion = completion.is_some();
         } else {
             panic!(
                 "Incorrect/unsupported system sound {:x} played!",
@@ -184,6 +205,7 @@ fn AudioServicesDisposeSystemSoundID(
     if let Some(SystemSoundData {
         al_source,
         al_buffer,
+        ..
     }) = state.sounds.remove(&sys_sound_id)
     {
         unsafe {
@@ -200,9 +222,85 @@ fn AudioServicesDisposeSystemSoundID(
     }
 }
 
+fn AudioServicesAddSystemSoundCompletion(
+    env: &mut Environment,
+    sound: SystemSoundID,
+    run_loop: CFRunLoopRef,
+    mode: CFStringRef,
+    callback: GuestFunction,
+    client_data: MutVoidPtr,
+) -> OSStatus {
+    // The main default/common run loop is supported. Do not silently schedule
+    // callbacks on the wrong thread for an explicitly different run loop.
+    if callback.addr_with_thumb_bit() == 0
+        || (!run_loop.is_null() && run_loop != CFRunLoopGetMain(env))
+    {
+        return kAudioServicesSystemSoundUnspecifiedError;
+    }
+    if !mode.is_null() {
+        let mode = ns_string::to_rust_string(env, mode);
+        if mode != kCFRunLoopDefaultMode && mode != kCFRunLoopCommonModes {
+            return kAudioServicesSystemSoundUnspecifiedError;
+        }
+    }
+    let Some(data) = env.framework_state.audio_toolbox.audio_services.sounds.get_mut(&sound) else {
+        return kAudioServicesSystemSoundUnspecifiedError;
+    };
+    data.completion = Some(Completion { callback, client_data });
+    0
+}
+
+fn AudioServicesRemoveSystemSoundCompletion(env: &mut Environment, sound: SystemSoundID) {
+    if let Some(data) = env.framework_state.audio_toolbox.audio_services.sounds.get_mut(&sound) {
+        data.completion = None;
+        data.awaiting_completion = false;
+    }
+}
+
+/// Poll only registered, playing sounds from the main guest run loop.
+/// Call guest code after releasing all OpenAL/state borrows; a callback may
+/// remove itself, dispose the sound, or start another playback.
+pub(crate) fn handle_completions(env: &mut Environment) -> Option<Instant> {
+    let ids: Vec<_> = env.framework_state.audio_toolbox.audio_services.sounds.iter()
+        .filter_map(|(&id, sound)| sound.awaiting_completion.then_some(id))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    for id in ids {
+        let completed = {
+            let (state, context) = State::get_with_context(
+                &mut env.framework_state, &mut env.openal_manager,
+            );
+            let Some(data) = state.sounds.get_mut(&id) else {
+                continue;
+            };
+            if !data.awaiting_completion {
+                continue;
+            }
+            let mut status = 0i32;
+            unsafe { context.GetSourcei(data.al_source, al::AL_SOURCE_STATE, &mut status); }
+            if status != al::AL_STOPPED {
+                None
+            } else {
+                data.awaiting_completion = false;
+                data.completion
+            }
+        };
+        if let Some(completion) = completed {
+            let (): () = completion.callback.call_from_host(env, (id, completion.client_data));
+        }
+    }
+    env.framework_state.audio_toolbox.audio_services.sounds.values()
+        .any(|data| data.awaiting_completion)
+        .then(|| Instant::now() + Duration::from_millis(10))
+}
+
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(AudioServicesCreateSystemSoundID(_, _)),
     export_c_func!(AudioServicesGetProperty(_, _, _, _, _)),
     export_c_func!(AudioServicesPlaySystemSound(_)),
     export_c_func!(AudioServicesDisposeSystemSoundID(_)),
+    export_c_func!(AudioServicesAddSystemSoundCompletion(_, _, _, _, _)),
+    export_c_func!(AudioServicesRemoveSystemSoundCompletion(_)),
 ];
