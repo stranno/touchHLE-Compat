@@ -30,13 +30,18 @@ pub struct State {
 }
 impl State {
     fn file_for_fd(&mut self, fd: FileDescriptor) -> Option<&mut PosixFileHostObject> {
+        // Standard streams are handled separately; negative descriptors are
+        // invalid. Avoid arithmetic on an invalid descriptor.
+        if fd < NORMAL_FILENO_BASE {
+            return None;
+        }
         self.files
             .get_mut(fd_to_file_idx(fd))
             .and_then(|file_or_none| file_or_none.as_mut())
     }
 
     pub(crate) fn is_fd_open(&mut self, fd: FileDescriptor) -> bool {
-        self.files.get(fd_to_file_idx(fd)).is_some()
+        self.file_for_fd(fd).is_some()
     }
 }
 
@@ -275,7 +280,7 @@ pub fn read(
             buffer,
             size,
         );
-        // TODO: set errno
+        set_errno(env, EBADF);
         return -1;
     };
 
@@ -381,16 +386,25 @@ pub(super) fn clearerr(env: &mut Environment, fd: FileDescriptor) {
 
 /// Helper for C `fflush()`.
 pub(super) fn fflush(env: &mut Environment, fd: FileDescriptor) -> i32 {
-    // TODO: handle errno properly
     set_errno(env, 0);
 
-    let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
-        // TODO: set errno to EBADF
-        return -1;
+    let result = match fd {
+        STDOUT_FILENO => std::io::stdout().lock().flush(),
+        STDERR_FILENO => std::io::stderr().lock().flush(),
+        _ => {
+            let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+                set_errno(env, EBADF);
+                return -1;
+            };
+            file.file.flush()
+        }
     };
-    match file.file.flush() {
-        Ok(_) => 0,
-        Err(_) => -1,
+    match result {
+        Ok(()) => 0,
+        Err(_) => {
+            set_errno(env, EIO);
+            -1
+        }
     }
 }
 
@@ -400,19 +414,55 @@ pub fn write(
     buffer: ConstVoidPtr,
     size: GuestUSize,
 ) -> GuestISize {
-    // TODO: handle errno properly
     set_errno(env, 0);
 
-    // TODO: error handling for unknown fd?
-    let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+    // Standard output and error are intentionally not stored in the guest
+    // file table. POSIX write() must handle them just like stdio fwrite().
+    let standard_output = matches!(fd, STDOUT_FILENO | STDERR_FILENO);
+    let file = env.libc_state.posix_io.file_for_fd(fd);
+    if !standard_output && file.is_none() {
+        crate::diagnostics::note(
+            "posix-write-invalid-fd",
+            format_args!("tid={} fd={fd} size={size}", env.current_thread),
+        );
+        set_errno(env, EBADF);
+        return -1;
+    }
 
-    if buffer.is_null() {
-        assert_eq!(size, 0);
+    if size == 0 {
         return 0;
+    }
+    if buffer.is_null() {
+        set_errno(env, EFAULT);
+        return -1;
     }
 
     let buffer_slice = env.mem.bytes_at(buffer.cast(), size);
-    match file.file.write(buffer_slice) {
+    let result = match fd {
+        STDOUT_FILENO => {
+            let mut out = std::io::stdout().lock();
+            let result = out.write(buffer_slice);
+            // Keep redirected diagnostic output visible even without a newline.
+            let _ = out.flush();
+            result
+        }
+        STDERR_FILENO => {
+            let mut out = std::io::stderr().lock();
+            let result = out.write(buffer_slice);
+            let _ = out.flush();
+            result
+        }
+        _ => file.expect("validated file descriptor").file.write(buffer_slice),
+    };
+
+    if standard_output {
+        crate::diagnostics::note(
+            "posix-write-stdio",
+            format_args!("tid={} fd={fd} size={size} result={result:?}", env.current_thread),
+        );
+    }
+
+    match result {
         Ok(bytes_written) => {
             if bytes_written < buffer_slice.len() {
                 log!(
@@ -428,19 +478,26 @@ pub fn write(
                     fd,
                     buffer,
                     size,
-                    bytes_written,
+                    bytes_written
                 );
             }
             bytes_written.try_into().unwrap()
         }
         Err(e) => {
-            // TODO: set errno
+            set_errno(
+                env,
+                match e.kind() {
+                    std::io::ErrorKind::Interrupted => EINTR,
+                    std::io::ErrorKind::PermissionDenied => EACCES,
+                    _ => EIO,
+                },
+            );
             log!(
                 "Warning: write({:?}, {:?}, {:#x}) encountered error {:?}, returning -1",
                 fd,
                 buffer,
                 size,
-                e,
+                e
             );
             -1
         }
