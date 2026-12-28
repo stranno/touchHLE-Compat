@@ -135,6 +135,20 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
     }
     echo!();
 
+    // On desktop, stderr receives the default panic hook, but the normal
+    // touchHLE log did not. Record the original error before unwinding (which
+    // can itself fail on a coroutine stack). Keep the default stderr handler.
+    #[cfg(not(target_os = "android"))]
+    {
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let mut file = crate::log::get_log_file();
+            let _ = writeln!(file, "{info}");
+            previous_hook(info);
+        }));
+    }
+
     {
         let base_path = paths::user_data_base_path();
         log!("Base path for touchHLE files: {}", base_path.display());

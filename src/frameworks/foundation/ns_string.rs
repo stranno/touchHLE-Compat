@@ -1240,6 +1240,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     st[..cutoff].parse().unwrap_or(0)
 }
 
+- (i64)longLongValue {
+    // Foundation accepts a signed decimal prefix, including leading whitespace.
+    // Saved game scores may be stored as decimal NSStrings rather than NSNumbers.
+    parse_long_long_value(&to_rust_string(env, this))
+}
+
 - (id)lowercaseString {
     // TODO: check if rust methods are consistent with ObjC one
     let str = to_rust_string(env, this).to_lowercase();
@@ -1849,6 +1855,20 @@ fn is_match_at_position<F: Fn(u16, u16) -> bool>(
 }
 
 /// Helper function for shared `doubleValue` and `floatValue` implementations.
+fn parse_long_long_value(string: &str) -> i64 {
+    let mut bytes = string.trim_start().bytes().peekable();
+    let negative = bytes.peek() == Some(&b'-');
+    if negative || bytes.peek() == Some(&b'+') {
+        bytes.next();
+    }
+    // Accumulate negatively so i64::MIN is representable without overflow.
+    let mut value = 0i64;
+    for digit in bytes.take_while(u8::is_ascii_digit) {
+        value = value.saturating_mul(10).saturating_sub(i64::from(digit - b'0'));
+    }
+    if negative { value } else { value.saturating_neg() }
+}
+
 fn float_value_common<F: std::str::FromStr + Default>(env: &mut Environment, string: id) -> F {
     let st = to_rust_string(env, string);
     let st = st.trim_start();
@@ -1984,6 +2004,26 @@ fn line_range_helper(
 #[cfg(test)]
 mod ns_string_tests {
     use super::*;
+    #[test]
+    fn long_long_value_tests() {
+        for (text, expected) in [
+            ("10244", 10244),
+            ("4294967296", 4294967296),
+            ("  -123tail", -123),
+            ("+42.5", 42),
+            ("12-34", 12),
+            ("no number", 0),
+            ("+", 0),
+            ("", 0),
+            ("9223372036854775807", i64::MAX),
+            ("9223372036854775808", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+            ("-999999999999999999999999", i64::MIN),
+        ] {
+            assert_eq!(parse_long_long_value(text), expected, "{text:?}");
+        }
+    }
+
     #[test]
     fn linerange_tests() {
         let range = |x, y| NSRange {

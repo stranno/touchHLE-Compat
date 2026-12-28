@@ -1606,6 +1606,61 @@ pub fn open_url(env: &mut Environment, url: &str) -> Result<(), String> {
     env.on_parent_stack_in_coroutine(|_, _| sdl2::url::open_url(url).map_err(|e| e.to_string()))
 }
 
+/// Interactive UIKit alert, executed on the parent/main host stack.
+pub fn show_alert_messagebox(
+    window: &Window,
+    title: &str,
+    message: &str,
+    buttons: &[String],
+    cancel: i32,
+) -> Option<i32> {
+    assert!(window.on_main_stack());
+    use sdl2::messagebox;
+
+    // SDL expects C strings. Replace embedded NUL rather than failing to show
+    // a dialog; the original guest strings and button indices remain unchanged.
+    let title = title.replace('\0', "�");
+    let message = message.replace('\0', "�");
+    let labels: Vec<_> = buttons.iter().map(|s| s.replace('\0', "�")).collect();
+    let mut data: Vec<_> = labels.iter().enumerate().map(|(index, text)| {
+        messagebox::ButtonData {
+            flags: if index as i32 == cancel {
+                messagebox::MessageBoxButtonFlag::ESCAPEKEY_DEFAULT
+            } else {
+                messagebox::MessageBoxButtonFlag::NOTHING
+            },
+            button_id: index as i32,
+            text: text.as_str(),
+        }
+    }).collect();
+    if data.is_empty() {
+        // Informational alerts with no explicit guest buttons are dismissible,
+        // but the synthetic button must never become a valid guest index.
+        data.push(messagebox::ButtonData {
+            flags: messagebox::MessageBoxButtonFlag::NOTHING,
+            button_id: -1,
+            text: "OK",
+        });
+    }
+    match messagebox::show_message_box(
+        messagebox::MessageBoxFlag::INFORMATION,
+        &data,
+        &title,
+        &message,
+        Some(&window.window),
+        None,
+    ) {
+        Ok(messagebox::ClickedButton::CustomButton(button)) if button.button_id >= 0 => {
+            Some(button.button_id)
+        }
+        Ok(_) => None,
+        Err(error) => {
+            log!("UIAlertView host message box failed: {error:?}");
+            None
+        }
+    }
+}
+
 /// Show an SDL messagebox for an error (typically after a panic).
 ///
 /// The window argument allows for passing in the parent window for the
