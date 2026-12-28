@@ -286,7 +286,8 @@ forUndefinedKey:(id)key { // NSString*
         if sel.as_str(&env.mem).ends_with(':') {
             () = msg_send(env, (this, sel, arg));
         } else {
-            assert!(arg.is_null());
+            // Match the queued run-loop path: a no-argument selector
+            // ignores the supplied object.
             () = msg_send(env, (this, sel));
         }
         return;

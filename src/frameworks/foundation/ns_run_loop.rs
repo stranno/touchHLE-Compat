@@ -437,7 +437,9 @@ fn run_run_loop_inner(
                     if selector.as_str(&env.mem).ends_with(':') {
                         () = msg_send(env, (target, selector, argument));
                     } else {
-                        assert!(argument.is_null());
+                        // Older apps sometimes supply an object even when the
+                        // selector takes no parameters. Invoke the actual method
+                        // signature, but still release the retained object below.
                         () = msg_send(env, (target, selector));
                     }
 
