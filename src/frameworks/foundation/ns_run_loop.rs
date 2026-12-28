@@ -407,17 +407,27 @@ fn run_run_loop_inner(
         }
 
         assert!(timers_tmp.is_empty());
-        timers_tmp.extend_from_slice(&env.objc.borrow::<NSRunLoopHostObject>(run_loop).timers);
-        // Retain the timers in case a timer cancels another timer
-        // (which releases it)
-        for timer in timers_tmp.iter() {
-            retain(env, *timer);
-        }
+        // A legacy modal movie may outlast the game's own splash timeout.
+        // Leave registered timers intact, but don't dispatch them while the
+        // native player is active. The rest of the run loop still polls input,
+        // audio, selectors and movie completion, including Skip. Completion
+        // notifications below run before timers are resumed next iteration.
+        if !is_main_run_loop || !media_player::defers_main_run_loop_timers(env) {
+            timers_tmp.extend_from_slice(&env.objc.borrow::<NSRunLoopHostObject>(run_loop).timers);
+            // Retain the timers in case a timer cancels another timer
+            // (which releases it)
+            for timer in timers_tmp.iter() {
+                retain(env, *timer);
+            }
 
-        for timer in timers_tmp.drain(..) {
-            let next_due = ns_timer::handle_timer(env, timer);
-            limit_sleep_time(&mut sleep_until, next_due);
-            release(env, timer);
+            for timer in timers_tmp.drain(..) {
+                // A previous timer in the snapshot may have started a movie.
+                if !is_main_run_loop || !media_player::defers_main_run_loop_timers(env) {
+                    let next_due = ns_timer::handle_timer(env, timer);
+                    limit_sleep_time(&mut sleep_until, next_due);
+                }
+                release(env, timer);
+            }
         }
 
         // TODO: We currently don't properly handle if an audio queue or audio

@@ -353,6 +353,9 @@ Movie playback (Windows / Android):
         Skip movies using the previous simulated completion behavior.
     --native-movies
         Use the native local-file movie player (default).
+    --legacy-movie-modal / --no-legacy-movie-modal
+        Defer main-run-loop timer callbacks while a native movie is active;
+        keep native input and playback completion working. Off by default.
     --movie-rotation=<0|90|180|270>
         Clockwise display correction for local MP4/MOV-family videos with
         an identity track matrix (default: 0). Only the temporary copy is

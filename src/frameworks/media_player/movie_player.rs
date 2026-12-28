@@ -208,6 +208,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     };
     State::get(env).active = Some(ActivePlayback { player: this, backend, paused: false });
+    if defers_main_run_loop_timers(env) {
+        log!("Legacy movie modal: deferring main-run-loop timers during native playback");
+    }
 }
 
 - (())pause {
@@ -328,6 +331,18 @@ fn finish_active(env: &mut Environment, reason: NSInteger) {
         enqueue_notification(env, MPMoviePlayerPlaybackDidFinishNotification, active.player, Some(reason));
         release(env, active.player);
     }
+}
+
+/// Some early full-screen movie users assume their game timer will not run
+/// while the movie is displayed. Keep native events and completion polling
+/// alive, but defer timer callbacks on the main run loop until the movie ends.
+/// Simulated playback and other applications retain their normal timing.
+pub(super) fn defers_main_run_loop_timers(env: &mut Environment) -> bool {
+    env.options.legacy_movie_modal
+        && State::get(env)
+            .active
+            .as_ref()
+            .is_some_and(|active| matches!(active.backend, Backend::Native { .. }))
 }
 
 /// For use by `NSRunLoop` via [super::handle_players]. Native completion and
