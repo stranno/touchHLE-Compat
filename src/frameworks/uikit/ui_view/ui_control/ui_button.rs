@@ -79,6 +79,72 @@ impl Default for UIButtonHostObject {
     }
 }
 
+// UIKit's current global layout pass only runs at application startup.
+// Keep button-owned subviews in sync even for controls created or resized
+// afterwards. Do not invoke guest layoutSubviews overrides during init.
+fn set_content_frame(env: &mut Environment, view: id, frame: CGRect) {
+    let current: CGRect = msg![env; view frame];
+    if current != frame {
+        () = msg![env; view setFrame:frame];
+    }
+}
+
+fn layout_button_content(env: &mut Environment, button: id) {
+    let host = env.objc.borrow::<UIButtonHostObject>(button);
+    let (label, image_view, background) =
+        (host.title_label, host.image_view, host.background_image_view);
+    // UIView's designated initializer calls setFrame before init_common.
+    if label == nil || image_view == nil || background == nil {
+        return;
+    }
+    let bounds: CGRect = msg![env; button bounds];
+    set_content_frame(env, background, bounds);
+
+    let image: id = msg![env; button currentImage];
+    if image == nil {
+        set_content_frame(env, image_view, CGRect::default());
+        set_content_frame(env, label, bounds);
+        return;
+    }
+    let size: CGSize = msg![env; image size];
+    let available_width = bounds.size.width.max(0.0);
+    let available_height = bounds.size.height.max(0.0);
+    if size.width <= 0.0 || size.height <= 0.0 {
+        set_content_frame(env, image_view, CGRect::default());
+        set_content_frame(env, label, bounds);
+        return;
+    }
+    // Standard foreground images use their intrinsic size, reduced to fit
+    // smaller buttons. Align the combined image and title as a centered row.
+    let scale = (available_width / size.width)
+        .min(available_height / size.height)
+        .min(1.0);
+    let image_size = CGSize {
+        width: size.width * scale,
+        height: size.height * scale,
+    };
+    let title: id = msg![env; button currentTitle];
+    let title_width = if title == nil {
+        0.0
+    } else {
+        let font: id = msg![env; label font];
+        let text_size: CGSize = msg![env; title sizeWithFont:font];
+        text_size.width.max(0.0).min((available_width - image_size.width).max(0.0))
+    };
+    let left = bounds.origin.x + (available_width - image_size.width - title_width) / 2.0;
+    set_content_frame(env, image_view, CGRect {
+        origin: CGPoint {
+            x: left,
+            y: bounds.origin.y + (available_height - image_size.height) / 2.0,
+        },
+        size: image_size,
+    });
+    set_content_frame(env, label, CGRect {
+        origin: CGPoint { x: left + image_size.width, y: bounds.origin.y },
+        size: CGSize { width: title_width, height: available_height },
+    });
+}
+
 fn update(env: &mut Environment, this: id) {
     let title_label: id = msg![env; this titleLabel];
     let title: id = msg![env; this currentTitle];
@@ -95,6 +161,7 @@ fn update(env: &mut Environment, this: id) {
     let background_image_view: id = msg![env; this backgroundImageView];
     let background_image: id = msg![env; this currentBackgroundImage];
     () = msg![env; background_image_view setImage:background_image];
+    layout_button_content(env, this);
 }
 
 fn init_common(env: &mut Environment, this: id) -> id {
@@ -261,14 +328,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())layoutSubviews {
-    let label = env.objc.borrow_mut::<UIButtonHostObject>(this).title_label;
-    let background_image_view = env.objc.borrow_mut::<UIButtonHostObject>(this).background_image_view;
-    let bounds: CGRect = msg![env; this bounds];
+    layout_button_content(env, this);
+}
 
-    () = msg![env; background_image_view setFrame:bounds];
-    () = msg![env; label setFrame:bounds];
-    // TODO: layout for image
+- (())setFrame:(CGRect)frame {
+    () = msg_super![env; this setFrame:frame];
+    layout_button_content(env, this);
+}
 
+- (())setBounds:(CGRect)bounds {
+    () = msg_super![env; this setBounds:bounds];
+    layout_button_content(env, this);
 }
 
 - (UIButtonType)buttonType {

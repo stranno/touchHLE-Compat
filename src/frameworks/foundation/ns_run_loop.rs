@@ -295,6 +295,39 @@ pub(super) fn cancel_perform_requests(
         .selector_objects = new_selector_objects;
 }
 
+/// Cancel all delayed performs for this target on the current run loop.
+/// Immediate cross-thread requests (including synchronous ones) must remain
+/// queued: cancelPreviousPerformRequestsWithTarget: only cancels afterDelay:.
+pub(super) fn cancel_delayed_perform_requests_for_target(
+    env: &mut Environment,
+    run_loop: id,
+    target: id,
+) {
+    let requests = &mut env.objc
+        .borrow_mut::<NSRunLoopHostObject>(run_loop)
+        .selector_objects;
+    let mut cancelled = Vec::new();
+    let mut remaining = VecDeque::new();
+    while let Some(request) = requests.pop_front() {
+        if request.target == target && request.due_by.is_some() {
+            cancelled.push(request);
+        } else {
+            remaining.push_back(request);
+        }
+    }
+    *requests = remaining;
+
+    // Release only after restoring the queue: guest dealloc code may enqueue
+    // or cancel another perform request.
+    for request in cancelled {
+        release(env, request.target);
+        release(env, request.argument);
+        if !request.semaphore.is_null() {
+            sem_post(env, request.semaphore);
+        }
+    }
+}
+
 /// Run the run loop for just a single iteration. This is a special mode just
 /// for the app picker, since we don't have `runMode:beforeDate:` yet.
 /// (TODO: implement those to replace this.)
