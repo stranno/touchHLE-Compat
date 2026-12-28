@@ -126,6 +126,12 @@ fn AudioServicesCreateSystemSoundID(
             al_frequency,
         );
         context.Sourcei(al_source, al::AL_BUFFER, al_buffer.try_into().unwrap());
+        // AudioServices plays UI sounds, not positional sound sources.
+        // Set these per source rather than changing the whole AL context.
+        const AL_SOURCE_RELATIVE: ALenum = 0x0202;
+        const AL_ROLLOFF_FACTOR: ALenum = 0x1021;
+        context.Sourcei(al_source, AL_SOURCE_RELATIVE, 1);
+        context.Sourcef(al_source, AL_ROLLOFF_FACTOR, 0.0);
         assert!(context.GetError() == 0);
     }
     let sys_data = SystemSoundData {
@@ -136,6 +142,11 @@ fn AudioServicesCreateSystemSoundID(
     };
     state.sounds.insert(state.data_top, sys_data);
     env.mem.write(out_system_sound_id, state.data_top);
+    crate::diagnostics::count("system_sound_create");
+    crate::diagnostics::note("system-sound-create", format_args!(
+        "id={:#x} file={:?} format={:#x} rate={} pcm_bytes={}",
+        state.data_top, path, al_format, al_frequency, data.len()
+    ));
     state.data_top = state.data_top.checked_add(1).unwrap();
     0
 }
@@ -158,6 +169,8 @@ fn AudioServicesGetProperty(
 }
 
 fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSoundID) {
+    crate::diagnostics::count("system_sound_play");
+    crate::diagnostics::note("system-sound-play", format_args!("id={sys_sound_id:#x}"));
     if sys_sound_id == kSystemSoundID_Vibrate {
         log!("TODO: vibration (AudioServicesPlaySystemSound)");
     } else {
@@ -178,6 +191,9 @@ fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSound
                 let mut al_state: i32 = 0;
                 context.GetSourcei(al_source, al::AL_SOURCE_STATE, &mut al_state as *mut i32);
                 assert!(context.GetError() == 0);
+                crate::diagnostics::note("system-sound-state", format_args!(
+                    "id={sys_sound_id:#x} source={al_source} state={al_state:#x}"
+                ));
                 assert!(
                     al_state == al::AL_PLAYING,
                     "Expected AL_PLAYING after SourcePlay, got {:#x}",
@@ -247,6 +263,7 @@ fn AudioServicesAddSystemSoundCompletion(
         return kAudioServicesSystemSoundUnspecifiedError;
     };
     data.completion = Some(Completion { callback, client_data });
+    crate::diagnostics::note("system-sound-completion-register", format_args!("id={sound:#x}"));
     0
 }
 
@@ -288,6 +305,7 @@ pub(crate) fn handle_completions(env: &mut Environment) -> Option<Instant> {
             }
         };
         if let Some(completion) = completed {
+            crate::diagnostics::note("system-sound-completion", format_args!("id={id:#x}"));
             let (): () = completion.callback.call_from_host(env, (id, completion.client_data));
         }
     }

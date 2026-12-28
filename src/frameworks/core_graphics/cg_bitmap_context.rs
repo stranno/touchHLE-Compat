@@ -127,30 +127,63 @@ fn CGBitmapContextGetBytesPerRow(env: &mut Environment, context: CGContextRef) -
 }
 
 pub fn CGBitmapContextCreateImage(env: &mut Environment, context: CGContextRef) -> CGImageRef {
-    // TODO: Image::from_pixel_vec() should not exist, and this function should
-    // support any bitmap format.
     let host_obj = env.objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
-    assert!(
-        bitmap_data.bits_per_component == 8
-            && bitmap_data.bytes_per_row == bitmap_data.width * 4
-            && bitmap_data.color_space == kCGColorSpaceGenericRGB
-            && matches!(
-                bitmap_data.alpha_info,
-                kCGImageAlphaNoneSkipLast | kCGImageAlphaPremultipliedLast
-            )
-    );
-    let pixels = env
-        .mem
-        .bytes_at(
-            bitmap_data.data.cast(),
-            bitmap_data.bytes_per_row * bitmap_data.height,
-        )
-        .to_vec();
+    let size = bitmap_data.bytes_per_row.checked_mul(bitmap_data.height).unwrap();
+    let source = env.mem.bytes_at(bitmap_data.data.cast(), size);
+    let pixels = bitmap_snapshot_rgba(&bitmap_data, source);
+    crate::diagnostics::note("bitmap-snapshot", format_args!(
+        "{}x{} bpc={} stride={} colorspace={} alpha={}",
+        bitmap_data.width, bitmap_data.height, bitmap_data.bits_per_component,
+        bitmap_data.bytes_per_row, bitmap_data.color_space, bitmap_data.alpha_info
+    ));
     cg_image::from_image(
         env,
         Image::from_pixel_vec(pixels, (bitmap_data.width, bitmap_data.height)),
     )
+}
+
+/// Convert any 8-bit bitmap layout supported by the drawer into the internal
+/// Image format: tightly packed, premultiplied RGBA in top-to-bottom order.
+/// Keep each row's padding out of the image and preserve the original buffer.
+fn bitmap_snapshot_rgba(data: &CGBitmapContextData, source: &[u8]) -> Vec<u8> {
+    let width = data.width as usize;
+    let height = data.height as usize;
+    let stride = data.bytes_per_row as usize;
+    let bpp = bytes_per_pixel(data) as usize;
+    let row_len = width.checked_mul(bpp).unwrap();
+    let rgba_len = width.checked_mul(height).unwrap().checked_mul(4).unwrap();
+    assert!(stride >= row_len);
+    assert_eq!(source.len(), stride.checked_mul(height).unwrap());
+
+    if data.color_space == kCGColorSpaceGenericRGB
+        && data.alpha_info == kCGImageAlphaPremultipliedLast
+        && stride == row_len
+    {
+        return source.to_vec();
+    }
+
+    let (r, g, b, alpha) = pixel_offsets(data);
+    let straight = matches!(data.alpha_info, kCGImageAlphaLast | kCGImageAlphaFirst);
+    let alpha_only = data.alpha_info == kCGImageAlphaOnly;
+    let mut output = Vec::with_capacity(rgba_len);
+    for y in 0..height {
+        let row = &source[y * stride..y * stride + row_len];
+        for pixel in row.chunks_exact(bpp) {
+            let a = alpha.map_or(255, |offset| pixel[offset]);
+            let channel = |offset: usize| {
+                if alpha_only {
+                    0
+                } else if straight {
+                    ((u16::from(pixel[offset]) * u16::from(a) + 127) / 255) as u8
+                } else {
+                    pixel[offset]
+                }
+            };
+            output.extend_from_slice(&[channel(r), channel(g), channel(b), a]);
+        }
+    }
+    output
 }
 
 fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
@@ -722,6 +755,43 @@ pub fn get_data(objc: &ObjC, context: CGContextRef) -> (GuestUSize, GuestUSize, 
     let host_obj = objc.borrow::<CGContextHostObject>(context);
     let CGContextSubclass::CGBitmapContext(bitmap_data) = host_obj.subclass;
     (bitmap_data.width, bitmap_data.height, bitmap_data.data)
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    fn bitmap(width: u32, height: u32, stride: u32, space: &'static str,
+              alpha: CGImageAlphaInfo) -> CGBitmapContextData {
+        CGBitmapContextData {
+            data: Ptr::null(), data_is_owned: false, width, height,
+            bits_per_component: 8, bytes_per_row: stride, color_space: space,
+            alpha_info: alpha,
+        }
+    }
+
+    #[test]
+    fn padded_argb_reorders_channels_without_touching_padding() {
+        let data = bitmap(1, 2, 8, kCGColorSpaceGenericRGB, kCGImageAlphaPremultipliedFirst);
+        let source = [128, 64, 32, 16, 9, 9, 9, 9, 255, 1, 2, 3, 8, 8, 8, 8];
+        assert_eq!(bitmap_snapshot_rgba(&data, &source), [64, 32, 16, 128, 1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn opaque_rgbx_and_rgb_ignore_padding_and_force_opaque_alpha() {
+        let data = bitmap(1, 1, 4, kCGColorSpaceGenericRGB, kCGImageAlphaNoneSkipLast);
+        assert_eq!(bitmap_snapshot_rgba(&data, &[1, 2, 3, 0]), [1, 2, 3, 255]);
+        let data = bitmap(1, 1, 4, kCGColorSpaceGenericRGB, kCGImageAlphaNone);
+        assert_eq!(bitmap_snapshot_rgba(&data, &[4, 5, 6, 9]), [4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn gray_straight_alpha_is_premultiplied_and_replicated() {
+        let data = bitmap(1, 1, 2, kCGColorSpaceGenericGray, kCGImageAlphaLast);
+        assert_eq!(bitmap_snapshot_rgba(&data, &[200, 128]), [100, 100, 100, 128]);
+        let data = bitmap(1, 1, 1, kCGColorSpaceGenericGray, kCGImageAlphaOnly);
+        assert_eq!(bitmap_snapshot_rgba(&data, &[128]), [0, 0, 0, 128]);
+    }
 }
 
 pub const FUNCTIONS: FunctionExports = &[
