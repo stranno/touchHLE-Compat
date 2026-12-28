@@ -18,7 +18,7 @@ use crate::frameworks::core_graphics::CGPoint;
 use crate::frameworks::foundation::{NSInteger, NSUInteger};
 use crate::objc::{
     id, impl_HostObject_with_superclass, msg, msg_send, msg_super, nil, objc_classes, release,
-    retain, ClassExports, NSZonePtr, SEL,
+    retain, ClassExports, NSZonePtr, ObjC, SEL,
 };
 use crate::Environment;
 
@@ -88,6 +88,34 @@ fn send_actions(env: &mut Environment, this: id, event: id, control_event: UICon
         .filter(|&(_target, _action, for_control_events)| (for_control_events & control_event) != 0)
         .map(|&(target, action, _for_control_events)| (target, action))
         .collect();
+
+    // Only the optional original Trism 1.0 title-menu click. Its board is
+    // a custom UIView; do not inject sound into gameplay touches or switches.
+    if env.options.trism_menu_sound
+        && !env.is_app_picker
+        && env.bundle.bundle_identifier() == "com.demiforcegames.trism"
+        && env.bundle.bundle_version() == "1.0"
+        && !action_targets.is_empty()
+        && (control_event == UIControlEventTouchUpInside
+            || (control_event == UIControlEventTouchDown
+                && !env.objc.borrow::<UIControlHostObject>(this).action_targets.iter()
+                    .any(|&(_, _, events)| events & UIControlEventTouchUpInside != 0)))
+        && matches!(
+            env.objc.try_get_class_name(ObjC::read_isa(this, &env.mem)),
+            Some("UIButton" | "UIRoundedRectButton")
+        )
+        && action_targets.iter().any(|&(target, _)| {
+            target != nil && env.objc.try_get_class_name(ObjC::read_isa(target, &env.mem))
+                .is_some_and(|name| name.starts_with("Title") && name.ends_with("View"))
+        })
+    {
+        let defaults: id = crate::msg_class![env; NSUserDefaults standardUserDefaults];
+        let key = crate::frameworks::foundation::ns_string::get_static_str(env, "MuteSFX");
+        let muted: bool = msg![env; defaults boolForKey:key];
+        if !muted {
+            crate::frameworks::audio_toolbox::audio_services::play_trism_menu_sound(env);
+        }
+    }
 
     for (target, action) in action_targets {
         assert!(target != nil); // TODO

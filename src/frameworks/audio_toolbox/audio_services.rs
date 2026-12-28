@@ -54,6 +54,10 @@ struct SystemSoundData {
 pub struct State {
     sounds: HashMap<SystemSoundID, SystemSoundData>,
     data_top: SystemSoundID,
+    // Optional host-only click, not a guest SystemSoundID. Its resources
+    // have the same lifetime as the internal AudioToolbox OpenAL context.
+    trism_menu_sound: Option<(ALuint, ALuint)>,
+    trism_menu_sound_attempted: bool,
 }
 
 impl Default for State {
@@ -61,6 +65,8 @@ impl Default for State {
         Self {
             sounds: Default::default(),
             data_top: INITIAL_SYSTEM_SOUND_ID,
+            trism_menu_sound: None,
+            trism_menu_sound_attempted: false,
         }
     }
 }
@@ -75,6 +81,102 @@ impl State {
             &mut toolbox.audio_services,
             toolbox.al_context.make_al_context_current(manager),
         )
+    }
+}
+
+// Trism 1.0 includes a 46 ms mono unsigned 8-bit PCM WAV that it never
+// requests through AudioServices. The optional menu click is loaded from
+// the installed app, decoded once and kept entirely outside guest sound IDs.
+fn load_trism_menu_sound(env: &mut Environment) -> Option<(ALuint, ALuint)> {
+    let path = env.bundle.bundle_path().join("menu_press.wav");
+    if env.fs.size(&path).ok()? > 65536 {
+        return None;
+    }
+    let mut file = audio::AudioFile::open_for_reading(&path, &env.fs).ok()?;
+    let description = file.audio_description();
+    if description.channels_per_frame != 1
+        || description.bits_per_channel != 8
+        || description.sample_rate != 22050.0
+        || !matches!(description.format, audio::AudioFormat::LinearPcm { is_float: false, .. })
+    {
+        return None;
+    }
+    let bytes = usize::try_from(file.byte_count()).ok()?;
+    if bytes == 0 || bytes > 65536 {
+        return None;
+    }
+    // AudioFile::read_bytes already returns unsigned 8-bit PCM for OpenAL.
+    let mut samples = vec![0u8; bytes];
+    if file.read_bytes(0, &mut samples).ok()? != bytes {
+        return None;
+    }
+
+    let (_, context) =
+        State::get_with_context(&mut env.framework_state, &mut env.openal_manager);
+    let mut buffer: ALuint = 0;
+    let mut source: ALuint = 0;
+    unsafe {
+        // Fail silently rather than breaking the app over an optional sound.
+        if context.GetError() != 0 {
+            return None;
+        }
+        context.GenBuffers(1, &mut buffer);
+        if context.GetError() != 0 {
+            return None;
+        }
+        context.BufferData(
+            buffer,
+            al::AL_FORMAT_MONO8,
+            samples.as_ptr() as *const ALvoid,
+            bytes as ALsizei,
+            22050,
+        );
+        if context.GetError() != 0 {
+            context.DeleteBuffers(1, &buffer);
+            let _ = context.GetError();
+            return None;
+        }
+        context.GenSources(1, &mut source);
+        if context.GetError() != 0 {
+            context.DeleteBuffers(1, &buffer);
+            let _ = context.GetError();
+            return None;
+        }
+        context.Sourcei(source, al::AL_BUFFER, buffer as ALint);
+        context.Sourcei(source, 0x0202, 1); // AL_SOURCE_RELATIVE
+        context.Sourcef(source, 0x1021, 0.0); // AL_ROLLOFF_FACTOR
+        if context.GetError() != 0 {
+            context.DeleteSources(1, &source);
+            context.DeleteBuffers(1, &buffer);
+            let _ = context.GetError();
+            return None;
+        }
+    }
+    Some((source, buffer))
+}
+
+pub(crate) fn play_trism_menu_sound(env: &mut Environment) {
+    if !env.framework_state.audio_toolbox.audio_services.trism_menu_sound_attempted {
+        env.framework_state.audio_toolbox.audio_services.trism_menu_sound_attempted = true;
+        let sound = load_trism_menu_sound(env);
+        env.framework_state.audio_toolbox.audio_services.trism_menu_sound = sound;
+        if sound.is_some() {
+            log!("Optional Trism menu sound loaded from menu_press.wav");
+        } else {
+            log!("Optional Trism menu sound unavailable; continuing without it");
+        }
+    }
+    let Some((source, _buffer)) = env.framework_state.audio_toolbox.audio_services.trism_menu_sound
+    else {
+        return;
+    };
+    let (_, context) =
+        State::get_with_context(&mut env.framework_state, &mut env.openal_manager);
+    unsafe {
+        context.SourcePlay(source);
+        if context.GetError() == 0 {
+            crate::diagnostics::note("trism-menu-sound", format_args!("played menu_press.wav"));
+        }
     }
 }
 

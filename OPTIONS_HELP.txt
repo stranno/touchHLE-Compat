@@ -299,6 +299,11 @@ Other options:
         Bypass OpenAL spatial attenuation for legacy apps with inaudible
         effects. Preserves guest gain and pitch. Disabled by default.
 
+    --trism-menu-sound / --no-trism-menu-sound
+        Optional Trism 1.0 enhancement: play the app's own menu_press.wav
+        on title-menu button actions. Respects the app's MuteSFX preference.
+        Disabled by default; no effect on other apps.
+
     --print-fps
         Logs the current framerate (FPS) to the console once per second.
 
