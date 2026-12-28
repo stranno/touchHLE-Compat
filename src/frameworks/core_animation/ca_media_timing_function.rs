@@ -55,18 +55,40 @@ struct CAMediaTimingFunctionHostObject {
 impl HostObject for CAMediaTimingFunctionHostObject {}
 impl CAMediaTimingFunctionHostObject {
     fn solve_for_input(&self, input: f32) -> f32 {
-        // My math is kinda rusty so i couldnt solve the equation
-        // but a quick google search yielded me people "solving" it
-        // by brute forcing it through binary search so... ah well
+        // A timing function has a normalized input. Do not feed NaN to
+        // comparisons in the inversion below (e.g. invalid animation timing).
+        if input.is_nan() {
+            return 0.0;
+        }
+        let input = input.clamp(0.0, 1.0);
+        if input == 0.0 || input == 1.0 {
+            return input;
+        }
+
+        // X must be a valid timing curve; Y may overshoot [0, 1].
+        // Fall back to linear interpolation for non-finite controls or
+        // invalid X coordinates instead of propagating an invalid value.
+        if self.control_points.iter().flatten().any(|v| !v.is_finite())
+            || self.control_points.iter().any(|p| !(0.0..=1.0).contains(&p[0]))
+        {
+            return input;
+        }
+        if self.control_points.iter().all(|p| p[0] == p[1]) {
+            return input;
+        }
+
+        // Invert the monotonic X coordinate of the cubic Bezier. The old
+        // f32 search could stall once the midpoint rounded to an endpoint
+        // while the X error still exceeded f32::EPSILON. Use f64 internally
+        // and a fixed iteration budget so even flat curves always terminate.
+        let input = f64::from(input);
         let mut lower = 0.0;
         let mut upper = 1.0;
-        let mut t;
-        let mut x;
-        loop {
-            t = (upper + lower) / 2.0;
-            x = self.coord_in_curve(t, 0);
-            if (x - input).abs() < f32::EPSILON {
-                break;
+        for _ in 0..40 {
+            let t = (lower + upper) * 0.5;
+            let x = self.coord_in_curve(t, 0);
+            if x == input {
+                return self.coord_in_curve(t, 1) as f32;
             }
             if input > x {
                 lower = t;
@@ -74,15 +96,15 @@ impl CAMediaTimingFunctionHostObject {
                 upper = t;
             }
         }
-        self.coord_in_curve(t, 1)
+        self.coord_in_curve((lower + upper) * 0.5, 1) as f32
     }
 
-    fn coord_in_curve(&self, t: f32, x_or_y: usize) -> f32 {
-        // 4 control point bezier
-        // knowing the first and last points are (0,0) and (1,1)
-        3.0 * (1.0 - t).powi(2) * t * self.control_points[0][x_or_y]
-            + 3.0 * (1.0 - t) * t.powi(2) * self.control_points[1][x_or_y]
-            + t.powi(3)
+    fn coord_in_curve(&self, t: f64, x_or_y: usize) -> f64 {
+        // Four-point cubic Bezier with fixed endpoints (0,0) and (1,1).
+        let u = 1.0 - t;
+        3.0 * u * u * t * f64::from(self.control_points[0][x_or_y])
+            + 3.0 * u * t * t * f64::from(self.control_points[1][x_or_y])
+            + t * t * t
     }
 }
 
@@ -152,6 +174,47 @@ pub const CLASSES: ClassExports = objc_classes! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_solve_for_input_rounding_regression() {
+        let ease_in = CAMediaTimingFunctionHostObject {
+            control_points: [[0.42, 0.0], [1.0, 1.0]],
+        };
+        // This input can leave the old f32 bisection stuck at a midpoint
+        // with an X residual equal to f32::EPSILON.
+        let value = ease_in.solve_for_input(f32::from_bits(0x3f3d25e8));
+        assert!((value - 0.60668624).abs() < 0.0001, "{value}");
+
+        let linear = CAMediaTimingFunctionHostObject {
+            control_points: [[0.0, 0.0], [1.0, 1.0]],
+        };
+        let input = f32::from_bits(0x3f03ef12);
+        assert_eq!(linear.solve_for_input(input), input);
+    }
+
+    #[test]
+    fn test_solve_for_input_degenerate_and_invalid_values() {
+        let timing = CAMediaTimingFunctionHostObject {
+            control_points: [[1.0, 0.0], [0.0, 1.0]],
+        };
+        for input in [0.0, 0.49999997, 0.5, 0.50000006, 1.0] {
+            let output = timing.solve_for_input(input);
+            assert!(output.is_finite() && (0.0..=1.0).contains(&output));
+        }
+        assert_eq!(timing.solve_for_input(0.5), 0.5);
+        assert_eq!(timing.solve_for_input(f32::NAN), 0.0);
+        assert_eq!(timing.solve_for_input(f32::NEG_INFINITY), 0.0);
+        assert_eq!(timing.solve_for_input(f32::INFINITY), 1.0);
+
+        let invalid = CAMediaTimingFunctionHostObject {
+            control_points: [[f32::NAN, 0.0], [0.5, 1.0]],
+        };
+        assert_eq!(invalid.solve_for_input(0.25), 0.25);
+        let overshooting = CAMediaTimingFunctionHostObject {
+            control_points: [[0.25, 2.0], [0.75, 2.0]],
+        };
+        assert!(overshooting.solve_for_input(0.5) > 1.0);
+    }
 
     #[test]
     fn test_linear_solve_for_input() {
