@@ -107,8 +107,12 @@ fn start_watchdog(state: &Arc<Mutex<HangState>>) {
             }
         });
     match result {
-        Ok(_) => log!("COMPAT WATCHDOG enabled (4s without a host swap; max 3 reports per stall)"),
-        Err(error) => log!("COMPAT WATCHDOG unavailable: {error}"),
+        Ok(_) => {
+            log!("COMPAT WATCHDOG enabled (4s without a host swap; max 3 reports per stall)");
+        }
+        Err(error) => {
+            log!("COMPAT WATCHDOG unavailable: {error}");
+        }
     }
 }
 
