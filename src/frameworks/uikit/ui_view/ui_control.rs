@@ -137,17 +137,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let UIControlHostObject {
-        superclass: _,
-        enabled: _,
-        selected: _,
-        highlighted: _,
-        contentVerticalAlignment: _,
-        tracking: _,
-        action_targets: _, // targets are weak references, nothing to do
-        tracked_touch,
-    } = std::mem::take(env.objc.borrow_mut(this));
-
+    // Only take UIControl's own retained reference. The UIView superclass
+    // must still see its layer and subviews when its dealloc runs.
+    let host_obj = env.objc.borrow_mut::<UIControlHostObject>(this);
+    let tracked_touch = std::mem::replace(&mut host_obj.tracked_touch, nil);
+    host_obj.action_targets.clear(); // weak references
     release(env, tracked_touch);
 
     msg_super![env; this dealloc]
