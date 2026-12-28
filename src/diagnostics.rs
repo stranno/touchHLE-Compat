@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Arguments, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -34,6 +35,80 @@ impl Ring {
             line.truncate(end);
         }
         self.0.push_back(line);
+    }
+}
+
+// Only the opt-in detailed trace has a watchdog. Copy diagnostic values,
+// never expose Environment, guest memory, or native GL/AL state to its thread.
+#[derive(Default)]
+struct HangState {
+    phase: &'static str,
+    tid: usize,
+    pc: u32,
+    lr: u32,
+    cpsr: u32,
+    cpu_entries: u64,
+    scheduler_ticks: u64,
+    last_tick: Option<Instant>,
+    last_frame: Option<Instant>,
+    last_host: Option<(&'static str, u32, u32)>,
+    recent: Ring,
+}
+
+fn start_watchdog(state: &Arc<Mutex<HangState>>) {
+    let weak = Arc::downgrade(state);
+    let result = std::thread::Builder::new()
+        .name("compat-watchdog".into())
+        .spawn(move || {
+            const STALL: Duration = Duration::from_secs(4);
+            let mut observed_frame = None;
+            let mut reports = 0u32;
+            let mut last_report: Option<Instant> = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(shared) = weak.upgrade() else { break };
+                let now = Instant::now();
+                let Ok(state) = shared.try_lock() else { continue };
+                // Do not mistake initial app startup or headless execution
+                // for a stalled frame loop.
+                let Some(frame) = state.last_frame else { continue };
+                if observed_frame != Some(frame) {
+                    observed_frame = Some(frame);
+                    reports = 0;
+                    last_report = None;
+                }
+                let age = now.saturating_duration_since(frame);
+                if age < STALL || reports >= 3
+                    || last_report.is_some_and(|last| now.saturating_duration_since(last) < STALL)
+                {
+                    continue;
+                }
+                let tick_age = state.last_tick.map(|t| now.saturating_duration_since(t));
+                let last_host = state.last_host.map(|(symbol, pc, lr)|
+                    format!("{symbol} pc={pc:#010x} lr={lr:#010x}")
+                );
+                let mut out = format!(
+                    "COMPAT WATCHDOG no_host_swap_ms={} phase={} tid={} pc={:#010x} lr={:#010x} cpsr={:#010x} cpu_entries={} scheduler_ticks={} last_tick_age={tick_age:?} last_host={:?}\n",
+                    age.as_millis(), state.phase, state.tid, state.pc, state.lr, state.cpsr,
+                    state.cpu_entries, state.scheduler_ticks, last_host,
+                );
+                for line in state.recent.0.iter().skip(state.recent.0.len().saturating_sub(40)) {
+                    let _ = writeln!(out, "COMPAT WATCHDOG recent {line}");
+                }
+                // No diagnostic mutex is held during I/O. Write straight to
+                // the existing log file: stderr or SDL may itself be wedged.
+                drop(state);
+                drop(shared);
+                use std::io::Write as _;
+                let mut file = crate::log::get_log_file();
+                let _ = file.write_all(out.as_bytes());
+                reports += 1;
+                last_report = Some(now);
+            }
+        });
+    match result {
+        Ok(_) => log!("COMPAT WATCHDOG enabled (4s without a host swap; max 3 reports per stall)"),
+        Err(error) => log!("COMPAT WATCHDOG unavailable: {error}"),
     }
 }
 
@@ -82,19 +157,31 @@ struct Trace {
     times: HashMap<&'static str, (u64, Duration)>,
     notes: HashMap<&'static str, usize>,
     cf_requested_ms: f64,
-    recent: Ring,
+    watchdog: Option<Arc<Mutex<HangState>>>,
     lifetime: Ring,
     guest: Cadence,
     swap: Cadence,
 }
 impl Trace {
-    fn new() -> Self {
+    fn new(detailed: bool) -> Self {
+        let watchdog = detailed.then(|| Arc::new(Mutex::new(HangState::default())));
+        if let Some(state) = &watchdog { start_watchdog(state); }
         Self {
             interval: Instant::now(), reports: 0, previous_process_cpu: process_cpu(),
             calls: HashMap::new(), indexed_calls: Vec::new(), counts: HashMap::new(), times: HashMap::new(),
-            notes: HashMap::new(), cf_requested_ms: 0.0, recent: Ring::default(), lifetime: Ring::default(),
+            notes: HashMap::new(), cf_requested_ms: 0.0, watchdog, lifetime: Ring::default(),
             guest: Cadence::default(), swap: Cadence::default(),
         }
+    }
+
+    fn watch(&self, f: impl FnOnce(&mut HangState)) {
+        if let Some(state) = &self.watchdog {
+            if let Ok(mut state) = state.lock() { f(&mut state); }
+        }
+    }
+
+    fn recent(&self, args: Arguments<'_>) {
+        self.watch(|state| state.recent.push(args));
     }
 }
 thread_local! {
@@ -127,7 +214,7 @@ fn with_trace(f: impl FnOnce(&mut Trace)) {
 pub fn start(active: bool, detailed: bool, config: Arguments<'_>) {
     DETAILED.store(detailed, Ordering::Relaxed);
     ENABLED.store(active, Ordering::Relaxed);
-    TRACE.with(|state| *state.borrow_mut() = active.then(Trace::new));
+    TRACE.with(|state| *state.borrow_mut() = active.then(|| Trace::new(detailed)));
     OBJC_MESSAGES.set(0);
     OBJC_CACHE_HITS.set(0);
     OBJC_CACHE_MISSES.set(0);
@@ -135,13 +222,13 @@ pub fn start(active: bool, detailed: bool, config: Arguments<'_>) {
     if active { log!("COMPAT start {config}"); }
 }
 
-pub fn event(args: Arguments<'_>) { if detailed() { with_trace(|t| t.recent.push(args)); } }
+pub fn event(args: Arguments<'_>) { if detailed() { with_trace(|t| t.recent(args)); } }
 pub fn object(args: Arguments<'_>) { if detailed() { with_trace(|t| t.lifetime.push(args)); } }
 
 /// First occurrences are also printed, so the log remains useful on hangs.
 pub fn note(key: &'static str, args: Arguments<'_>) {
     with_trace(|t| {
-        if detailed() { t.recent.push(args); }
+        if detailed() { t.recent(args); }
         let count = t.notes.entry(key).or_default();
         if *count < 24 {
             log!("COMPAT {key}: {args}");
@@ -167,9 +254,33 @@ pub fn host_call(index: usize, symbol: &'static str, pc: u32, lr: impl FnOnce() 
         }
         if detailed() {
             let lr = lr();
-            t.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}"));
+            t.watch(|state| {
+                state.phase = "host-call";
+                state.last_host = Some((symbol, pc, lr));
+                state.recent.push(format_args!("HLE {symbol} pc={pc:#010x} lr={lr:#010x}"));
+            });
         }
     });
+}
+
+/// Mark a scheduler phase without dereferencing any guest state.
+pub fn watch_stage(phase: &'static str) {
+    if detailed() { with_trace(|t| t.watch(|state| state.phase = phase)); }
+}
+
+/// Copy the guest registers on the emulation thread. The observer never reads
+/// the live CPU, and these are boundary snapshots rather than an interrupt PC.
+pub fn watch_guest(phase: &'static str, tid: usize, pc: u32, lr: u32, cpsr: u32) {
+    if detailed() {
+        with_trace(|t| t.watch(|state| {
+            state.phase = phase;
+            state.tid = tid;
+            state.pc = pc;
+            state.lr = lr;
+            state.cpsr = cpsr;
+            if phase == "guest-run" { state.cpu_entries += 1; }
+        }));
+    }
 }
 
 #[inline]
@@ -238,7 +349,10 @@ pub fn time_end(key: &'static str, start: Option<Instant>) {
 pub fn frame(guest: bool) {
     with_trace(|t| {
         let now = Instant::now();
-        if guest { t.guest.frame(now); } else { t.swap.frame(now); }
+        if guest { t.guest.frame(now); } else {
+            t.swap.frame(now);
+            t.watch(|state| state.last_frame = Some(now));
+        }
     });
 }
 
@@ -317,12 +431,22 @@ fn report(t: &mut Trace, force: bool) {
     t.previous_process_cpu = cpu_now;
 }
 
-pub fn tick() { with_trace(|t| report(t, false)); }
+pub fn tick() {
+    with_trace(|t| {
+        t.watch(|state| {
+            state.scheduler_ticks += 1;
+            state.last_tick = Some(Instant::now());
+        });
+        report(t, false);
+    });
+}
 pub fn finish(reason: &str) {
     with_trace(|t| {
         report(t, true);
-        log!("COMPAT history reason={reason} entries={}", t.recent.0.len());
-        for entry in &t.recent.0 { log!("COMPAT recent {entry}"); }
+        let mut recent = VecDeque::new();
+        t.watch(|state| recent = state.recent.0.clone());
+        log!("COMPAT history reason={reason} entries={}", recent.len());
+        for entry in &recent { log!("COMPAT recent {entry}"); }
         log!("COMPAT object history entries={}", t.lifetime.0.len());
         for entry in &t.lifetime.0 { log!("COMPAT object {entry}"); }
     });

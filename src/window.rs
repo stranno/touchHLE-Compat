@@ -1426,10 +1426,12 @@ impl Window {
     /// Swap front-buffer and back-buffer so the result of OpenGL rendering is
     /// presented.
     pub fn swap_window(&self) {
+        crate::diagnostics::watch_stage("host-swap");
         let diag_start = crate::diagnostics::time_start();
         self.window.gl_swap_window();
         crate::diagnostics::time_end("host_swap", diag_start);
         crate::diagnostics::frame(false);
+        crate::diagnostics::watch_stage("host-swap-returned");
     }
 
     /// Consider the emulated device to be rotated to a particular orientation.

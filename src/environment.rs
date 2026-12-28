@@ -1387,6 +1387,7 @@ impl Environment {
                 w.on_main_stack = false;
             }
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::diagnostics::watch_stage("resume-coroutine");
                 curr_host_context.resume(self)
             }));
             self = match res {
@@ -1463,6 +1464,7 @@ impl Environment {
                 // this until after we've done some amount of work on the guest
                 // thread, lest every single callback call pay this cost.
                 if let Some(ref mut window) = self.window {
+                    crate::diagnostics::watch_stage("poll-events");
                     window.poll_for_events(&self.options);
                 }
                 let curr_thread_block = self.threads[self.current_thread].blocked_by.clone();
@@ -1483,6 +1485,7 @@ impl Environment {
                     self.gdb_server = Some(gdb_server);
                 }
 
+                crate::diagnostics::watch_stage("schedule-thread");
                 let next_thread = self.schedule_next_thread();
                 if next_thread != self.current_thread {
                     self.switch_thread(&mut old_context, next_thread);
@@ -1661,6 +1664,7 @@ impl Environment {
                             svc,
                         ) {
                             f.call_from_guest(self);
+                            crate::diagnostics::watch_stage("host-call-returned");
                             if let Some(len) = self.options.zero_stack_after_guest_to_host_call {
                                 log_once!("Applying zeroing of stack after guest to host call.");
                                 let start = self.cpu.regs()[cpu::Cpu::SP] - len;
@@ -1699,11 +1703,21 @@ impl Environment {
                 .remaining_ticks
                 .is_none_or(|remaining_ticks| remaining_ticks > 0)
             {
+                if crate::diagnostics::detailed() {
+                    let regs = self.cpu.regs();
+                    crate::diagnostics::watch_guest("guest-run", self.current_thread,
+                        regs[Cpu::PC], regs[Cpu::LR], self.cpu.cpsr());
+                }
                 let diag_start = crate::diagnostics::cpu_run_start();
                 let state = self
                     .cpu
                     .run_or_step(&mut self.mem, self.remaining_ticks.as_mut());
                 crate::diagnostics::cpu_run_end(diag_start);
+                if crate::diagnostics::detailed() {
+                    let regs = self.cpu.regs();
+                    crate::diagnostics::watch_guest("guest-dispatch", self.current_thread,
+                        regs[Cpu::PC], regs[Cpu::LR], self.cpu.cpsr());
+                }
 
                 match self.handle_cpu_state(state) {
                     ThreadNextAction::Continue => {
@@ -1912,6 +1926,7 @@ impl Environment {
             if let Some(next_awakening) = next_awakening {
                 let duration = next_awakening.saturating_duration_since(Instant::now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
+                crate::diagnostics::watch_stage("scheduler-idle-sleep");
                 let diag_start = crate::diagnostics::time_start();
                 std::thread::sleep(duration);
                 crate::diagnostics::time_end("scheduler_idle", diag_start);
