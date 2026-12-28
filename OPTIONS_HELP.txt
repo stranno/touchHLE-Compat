@@ -342,3 +342,9 @@ Other options:
         stack and branch based on the stack's content. There is normally
         no reason to enable this option. The number of bytes must be
         chosen carefully on a per-app basis.
+
+Movie playback (Windows / Android):
+    --no-native-movies
+        Skip movies using the previous simulated completion behavior.
+    --native-movies
+        Use the native local-file movie player (default).

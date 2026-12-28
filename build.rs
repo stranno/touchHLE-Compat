@@ -33,6 +33,30 @@ pub fn main() {
     }
     gsm.compile("touchhle_gsm");
 
+    // Native movie playback uses only system APIs. No additional codec or
+    // multimedia library is built or bundled.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "windows" || target_os == "android" {
+        let source = if target_os == "windows" {
+            "src/window/movie_windows.cpp"
+        } else {
+            "src/window/movie_android.cpp"
+        };
+        rerun_if_changed(Path::new(source));
+        let mut movie = cc::Build::new();
+        movie.cpp(true).file(source).include("vendor/SDL/include");
+        if target_os == "windows" {
+            movie.define("UNICODE", None).define("_UNICODE", None)
+                .define("_WIN32_WINNT", "0x0A00");
+        }
+        movie.compile("touchhle_native_movie");
+        if target_os == "windows" {
+            for lib in ["ole32", "user32", "gdi32"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
+        }
+    }
+
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
 

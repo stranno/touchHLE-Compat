@@ -12,6 +12,8 @@
 //! window system interaction in general, because it is assumed only one window
 //! will be needed for the runtime of the app.
 
+pub(crate) mod native_movie;
+
 use crate::gles::egl_fence::{Fence, SyncFunctions};
 use crate::gles::present::present_frame;
 use crate::gles::{create_gles1_ctx_no_parent_stack, GLESContext, GLESImplementation, GLES};
@@ -212,6 +214,8 @@ fn surface_from_image(image: &Image) -> Surface<'_> {
 }
 
 pub struct Window {
+    // Drop the native player before destroying the SDL window and video subsystem.
+    native_movie: Option<native_movie::Movie>,
     // Drop fences before the underlying SDL/EGL display.
     pending_gpu_copy: Option<Fence>,
     shared_gpu_sync: Option<SyncFunctions>,
@@ -254,6 +258,30 @@ pub struct Window {
 }
 
 impl Window {
+    pub(crate) fn start_native_movie(&mut self, file: native_movie::TempMovie) -> Result<(), String> {
+        assert!(self.on_main_stack);
+        self.native_movie = None;
+        self.native_movie = Some(native_movie::Movie::start(&self.window, file)?);
+        Ok(())
+    }
+
+    pub(crate) fn poll_native_movie(&mut self) -> native_movie::Status {
+        assert!(self.on_main_stack);
+        self.native_movie.as_ref().map_or(native_movie::Status::Error, |m| m.poll())
+    }
+
+    pub(crate) fn pause_native_movie(&mut self, paused: bool) {
+        assert!(self.on_main_stack);
+        if let Some(movie) = &self.native_movie {
+            movie.pause(paused);
+        }
+    }
+
+    pub(crate) fn stop_native_movie(&mut self) {
+        assert!(self.on_main_stack);
+        self.native_movie = None;
+    }
+
     /// Returns [true] if touchHLE is running on a device where we should always
     /// display fullscreen, but SDL2 will let us control the orientation, i.e.
     /// Android devices.
@@ -368,6 +396,7 @@ impl Window {
         let max_height = window.size().1;
 
         let mut window = Window {
+            native_movie: None,
             _sdl_ctx: sdl_ctx,
             video_ctx,
             window,

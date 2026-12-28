@@ -12,20 +12,38 @@ use crate::objc::{
     id, msg, msg_class, nil, objc_classes, release, retain, todo_objc_setter, ClassExports,
     HostObject, NSZonePtr,
 };
+use crate::window::native_movie::{Status, TempMovie};
 use crate::Environment;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct State {
-    active_player: Option<id>,
-    /// Various apps (e.g. Crash Bandicoot Nitro Kart 3D and Spore Origins)
-    /// create or start a player and await some kind of notification, but can't
-    /// handle it if that notification happens immediately. This queue lets us
-    /// delay such notifications until the app next returns to the run loop,
-    /// which seems to be late enough.
-    pending_notifications: VecDeque<(&'static str, id, Instant)>,
+    active: Option<ActivePlayback>,
+    // Each queue entry owns a retain, even if the app immediately releases
+    // the controller. Notifications are delivered only from the main run loop.
+    pending_notifications: VecDeque<PendingNotification>,
 }
+
+struct ActivePlayback {
+    player: id,
+    backend: Backend,
+    paused: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Backend {
+    Native { loading_deadline: Instant },
+    Simulated { deadline: Instant },
+}
+
+struct PendingNotification {
+    name: &'static str,
+    player: id,
+    deadline: Instant,
+    reason: Option<NSInteger>,
+}
+
 impl State {
     fn get(env: &mut Environment) -> &mut Self {
         &mut env.framework_state.media_player.movie_player
@@ -37,6 +55,12 @@ type MPMovieControlStyle = NSInteger;
 
 type MPMoviePlaybackState = NSInteger;
 const MPMoviePlaybackStateStopped: MPMoviePlaybackState = 0;
+const MPMoviePlaybackStatePlaying: MPMoviePlaybackState = 1;
+const MPMoviePlaybackStatePaused: MPMoviePlaybackState = 2;
+
+const FINISH_ENDED: NSInteger = 0;
+const FINISH_ERROR: NSInteger = 1;
+const FINISH_SKIPPED: NSInteger = 2;
 
 // Values might not be correct, but as these are linked symbol constants, it
 // shouldn't matter.
@@ -83,8 +107,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @implementation MPMoviePlayerController: NSObject
 
-// TODO: actual playback
-
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(MPMoviePlayerControllerHostObject {
         content_url: nil,
@@ -93,20 +115,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithContentURL:(id)url { // NSURL*
-    log!(
-        "TODO: [(MPMoviePlayerController*){:?} initWithContentURL:{:?} ({:?})]",
-        this,
-        url,
-        ns_url::to_rust_path(env, url),
-    );
-
     retain(env, url);
-    env.objc.borrow_mut::<MPMoviePlayerControllerHostObject>(this).content_url = url;
-
-    // Act as if loading immediately completed (Spore Origins waits for this).
-    State::get(env).pending_notifications.push_back(
-        (MPMoviePlayerContentPreloadDidFinishNotification, this, Instant::now())
+    let old_url = std::mem::replace(
+        &mut env.objc.borrow_mut::<MPMoviePlayerControllerHostObject>(this).content_url,
+        url,
     );
+    release(env, old_url);
+    // Keep the delayed preload signal used by early games. The real decoder
+    // starts asynchronously on play; no guest callback runs inside init.
+    enqueue_notification(env, MPMoviePlayerContentPreloadDidFinishNotification, this, None);
 
     this
 }
@@ -150,13 +167,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (MPMoviePlaybackState)playbackState {
-    MPMoviePlaybackStateStopped // TODO
+    match State::get(env).active.as_ref().filter(|a| a.player == this) {
+        Some(a) if a.paused => MPMoviePlaybackStatePaused,
+        Some(_) => MPMoviePlaybackStatePlaying,
+        None => MPMoviePlaybackStateStopped,
+    }
 }
 
 // Apparently an undocumented, private API, but Spore Origins uses it.
 - (())setMovieControlMode:(NSInteger)_mode {
-    // As this is undocumented and we don't have real video playback yet, let's
-    // ignore it.
+    // The first native implementation always supplies a Skip control.
 }
 
 // Another undocumented one! But some apps may still use it :/
@@ -167,40 +187,42 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 // MPMediaPlayback implementation
 - (())play {
-    log!("TODO: [(MPMoviePlayerController*){:?} play]", this);
-    if let Some(old) = env.framework_state.media_player.movie_player.active_player {
-        let _: () = msg![env; old stop];
+    // Repeated play is either idempotent or resumes a paused movie.
+    if State::get(env).active.as_ref().is_some_and(|a| a.player == this) {
+        resume_playback(env);
+        return;
     }
-    assert!(env.framework_state.media_player.movie_player.active_player.is_none());
-    // Movie player is retained by the runtime until it is stopped
-    retain(env, this);
-    env.framework_state.media_player.movie_player.active_player = Some(this);
+    cancel_active(env);
 
-    // Act as if playback immediately completed after 1 second
-    // (various apps wait for this, such as BIA and Hero of Sparta).
-    let notif = (MPMoviePlayerPlaybackDidFinishNotification, this, Instant::now().checked_add(Duration::from_millis(1000)).unwrap());
-    for (name, obj, _) in &mut State::get(env).pending_notifications {
-        // De-duplicate similar notifications. This can happen if app is calling
-        // `play` twice on the same player object (case of NOVA2).
-        if *name == MPMoviePlayerPlaybackDidFinishNotification && *obj == this {
-            return;
+    retain(env, this); // Owned by ActivePlayback until stopped/completed.
+    let url = env.objc.borrow::<MPMoviePlayerControllerHostObject>(this).content_url;
+    let backend = match start_movie(env, url) {
+        Ok(()) => Backend::Native {
+            // Prevent a broken decoder/surface from leaving a game stuck at
+            // a permanent black screen during asynchronous preparation.
+            loading_deadline: Instant::now() + Duration::from_secs(15),
+        },
+        Err(error) => {
+            log!("Native movie unavailable: {error}; using simulated completion");
+            Backend::Simulated { deadline: Instant::now() + Duration::from_secs(1) }
         }
-    }
-    State::get(env).pending_notifications.push_back(notif);
+    };
+    State::get(env).active = Some(ActivePlayback { player: this, backend, paused: false });
 }
 
 - (())pause {
-    log!("TODO: [(MPMoviePlayerController*){:?} pause]", this);
+    if let Some(active) = State::get(env).active.as_mut().filter(|a| a.player == this) {
+        active.paused = true;
+        if matches!(active.backend, Backend::Native { .. }) {
+            env.on_parent_stack_in_coroutine(|window, _| window.pause_native_movie(true));
+        }
+    }
 }
 
 - (())stop {
-    log!("TODO: [(MPMoviePlayerController*){:?} stop]", this);
-    if env.framework_state.media_player.movie_player.active_player.is_some() {
-        // Some applications (like NOVA2) may send 2 `stop` messages for each
-        // 1 `play` message for the player. In that case, we want to release
-        // the active player only once.
-        assert!(this == env.framework_state.media_player.movie_player.active_player.take().unwrap());
-        release(env, this);
+    // Stopping a different/finished controller must not stop a replacement.
+    if State::get(env).active.as_ref().is_some_and(|a| a.player == this) {
+        cancel_active(env);
     }
 }
 
@@ -223,25 +245,122 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
-/// For use by `NSRunLoop` via [super::handle_players]: check movie players'
-/// status, send notifications if necessary.
-pub(super) fn handle_players(env: &mut Environment) {
-    let mut notifs_to_run = Vec::new();
-    let pending_notifs = &mut State::get(env).pending_notifications;
-    let mut i = 0;
-    while i < pending_notifs.len() {
-        let (name_str, object, time) = pending_notifs[i];
-        if Instant::now() >= time {
-            notifs_to_run.push((name_str, object));
-            pending_notifs.swap_remove_back(i);
-        } else {
-            i += 1;
+fn enqueue_notification(
+    env: &mut Environment, name: &'static str, player: id, reason: Option<NSInteger>,
+) {
+    retain(env, player);
+    State::get(env).pending_notifications.push_back(PendingNotification {
+        name, player, deadline: Instant::now(), reason,
+    });
+}
+
+/// Copy a local guest resource to a uniquely named temporary host file. The
+/// platform decoder sees only that file; no external URLs or asset changes.
+fn start_movie(env: &mut Environment, url: id) -> Result<(), String> {
+    if !cfg!(any(target_os = "windows", target_os = "android")) || !env.options.native_movies
+        || env.window.is_none()
+    {
+        return Err("native movies disabled or unsupported".into());
+    }
+    let file_url: bool = url != nil && msg![env; url isFileURL];
+    if !file_url {
+        return Err("only local movie files are supported".into());
+    }
+    let path = ns_url::to_rust_path(env, url);
+    let extension = path.file_name()
+        .and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()))
+        .filter(|ext| matches!(ext.as_str(), "m4v" | "mp4" | "mov" | "3gp" | "3g2" | "avi" | "mpg" | "mpeg"))
+        .ok_or("unsupported movie container")?;
+    let base = if cfg!(target_os = "android") {
+        env.on_parent_stack_in_coroutine(|_, _| crate::paths::user_data_base_path().into_owned())
+    } else {
+        std::env::temp_dir()
+    };
+    let reader = env.fs.open(path.as_ref()).map_err(|_| format!("could not open {path:?}"))?;
+    let file = TempMovie::copy_from(&base, &extension, reader)
+        .map_err(|e| format!("could not extract {path:?}: {e}"))?;
+    env.on_parent_stack_in_coroutine(move |window, _| window.start_native_movie(file))?;
+    log!("Native movie started: {path:?}");
+    Ok(())
+}
+
+fn resume_playback(env: &mut Environment) {
+    if let Some(active) = State::get(env).active.as_mut() {
+        if active.paused {
+            active.paused = false;
+            if matches!(active.backend, Backend::Native { .. }) {
+                env.on_parent_stack_in_coroutine(|window, _| window.pause_native_movie(false));
+            }
         }
     }
-    for (name_str, object) in notifs_to_run {
-        let name = ns_string::get_static_str(env, name_str);
+}
+
+fn cancel_active(env: &mut Environment) {
+    if let Some(active) = State::get(env).active.take() {
+        if matches!(active.backend, Backend::Native { .. }) {
+            env.on_parent_stack_in_coroutine(|window, _| window.stop_native_movie());
+        }
+        release(env, active.player);
+    }
+}
+
+fn finish_active(env: &mut Environment, reason: NSInteger) {
+    if let Some(active) = State::get(env).active.take() {
+        if matches!(active.backend, Backend::Native { .. }) {
+            env.on_parent_stack_in_coroutine(|window, _| window.stop_native_movie());
+            log!("Native movie finished: reason={reason}");
+        }
+        enqueue_notification(env, MPMoviePlayerPlaybackDidFinishNotification, active.player, Some(reason));
+        release(env, active.player);
+    }
+}
+
+/// For use by `NSRunLoop` via [super::handle_players]. Native completion and
+/// error are delivered on the guest run loop, never directly from host callbacks.
+pub(super) fn handle_players(env: &mut Environment) {
+    let backend = State::get(env).active.as_ref().map(|a| match a.backend {
+        Backend::Native { loading_deadline } => (true, loading_deadline),
+        Backend::Simulated { deadline } => (false, deadline),
+    });
+    let reason = match backend {
+        Some((true, deadline)) => {
+            match env.on_parent_stack_in_coroutine(|window, _| window.poll_native_movie()) {
+                Status::Ended => Some(FINISH_ENDED),
+                Status::Skipped => Some(FINISH_SKIPPED),
+                Status::Error => Some(FINISH_ERROR),
+                Status::Loading if Instant::now() >= deadline => {
+                    log!("Native movie preparation timed out");
+                    Some(FINISH_ERROR)
+                }
+                _ => None,
+            }
+        }
+        Some((false, deadline)) if Instant::now() >= deadline => Some(FINISH_ENDED),
+        _ => None,
+    };
+    if let Some(reason) = reason {
+        finish_active(env, reason);
+    }
+
+    // Snapshot the pending queue. Re-entrant notifications may start another
+    // movie; its notifications must wait for the next run-loop iteration.
+    let mut pending = std::mem::take(&mut State::get(env).pending_notifications);
+    while let Some(notif) = pending.pop_front() {
+        if notif.deadline > Instant::now() {
+            State::get(env).pending_notifications.push_back(notif);
+            continue;
+        }
+        let name = ns_string::get_static_str(env, notif.name);
         let center: id = msg_class![env; NSNotificationCenter defaultCenter];
-        // TODO: should there be some user info attached?
-        let _: () = msg![env; center postNotificationName:name object:object];
+        let player = notif.player;
+        if let Some(reason) = notif.reason {
+            let key = ns_string::get_static_str(env, MPMoviePlayerPlaybackDidFinishReasonUserInfoKey);
+            let number: id = msg_class![env; NSNumber numberWithInt:reason];
+            let info: id = msg_class![env; NSDictionary dictionaryWithObject:number forKey:key];
+            let _: () = msg![env; center postNotificationName:name object:player userInfo:info];
+        } else {
+            let _: () = msg![env; center postNotificationName:name object:player];
+        }
+        release(env, notif.player);
     }
 }
