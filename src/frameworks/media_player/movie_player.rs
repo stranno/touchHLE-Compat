@@ -262,11 +262,12 @@ fn start_movie(env: &mut Environment, url: id) -> Result<(), String> {
     {
         return Err("native movies disabled or unsupported".into());
     }
-    let file_url: bool = url != nil && msg![env; url isFileURL];
-    if !file_url {
-        return Err("only local movie files are supported".into());
+    let path = ns_url::try_local_guest_path(env, url)
+        .ok_or("only local movie files are supported")?;
+    if path.as_str().ends_with('/') {
+        return Err("movie URL refers to a directory".into());
     }
-    let path = ns_url::to_rust_path(env, url);
+    log!("Native movie requested: {path:?}");
     let extension = path.file_name()
         .and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()))
         .filter(|ext| matches!(ext.as_str(), "m4v" | "mp4" | "mov" | "3gp" | "3g2" | "avi" | "mpg" | "mpeg"))

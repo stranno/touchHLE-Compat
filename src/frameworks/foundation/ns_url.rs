@@ -203,6 +203,36 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+/// Resolve a local resource for host consumers without calling the guest
+/// `path` selector on an arbitrary URL. Some early apps (e.g. Tetris)
+/// construct URLs from absolute guest paths using URLWithString instead of
+/// fileURLWithPath. These are stored as OtherURL, but still identify local
+/// guest resources. Never translate a guest URL into a host or network path.
+pub(crate) fn try_local_guest_path(env: &mut Environment, url: id) -> Option<GuestPathBuf> {
+    if url == nil {
+        return None;
+    }
+    let (string, directory) = match env.objc.borrow::<NSURLHostObject>(url) {
+        NSURLHostObject::FileURL { ns_string, working_directory } => {
+            (*ns_string, Some(working_directory.clone()))
+        }
+        NSURLHostObject::OtherURL { ns_string } => (*ns_string, None),
+    };
+    if string == nil {
+        return None;
+    }
+    let value = to_rust_string(env, string);
+    if value.is_empty() || value.starts_with("//") || value.contains('\0') {
+        return None;
+    }
+    if value.starts_with('/') {
+        Some(value.into_owned().into())
+    } else {
+        // Only a true FileURL may specify a relative file path.
+        directory.map(|directory| directory.join(value.as_ref()))
+    }
+}
+
 /// Shortcut for host code, provides a view of a URL as a path.
 /// TODO: Try to avoid allocating a new GuestPathBuf in more cases.
 pub fn to_rust_path(env: &mut Environment, url: id) -> Cow<'static, GuestPath> {
