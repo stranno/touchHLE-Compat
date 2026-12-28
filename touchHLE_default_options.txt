@@ -253,5 +253,5 @@ com.popcap.bejeweled2: --legacy-bundle-resource-paths
 # Tetris (2008): the tutorial videos have sideways picture data and no rotation metadata.
 com.ea.tetris: --movie-rotation=90
 
-# Scrabble (2008): sideways intro; splash timeout must not run under the movie.
-com.ea.scrabble: --movie-rotation=90 --legacy-movie-modal
+# Scrabble (2008): sideways intro; splash timeout expects a finish notification on stop.
+com.ea.scrabble: --movie-rotation=90 --legacy-movie-stop-notify

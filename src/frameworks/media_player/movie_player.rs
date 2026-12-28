@@ -208,9 +208,6 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     };
     State::get(env).active = Some(ActivePlayback { player: this, backend, paused: false });
-    if defers_main_run_loop_timers(env) {
-        log!("Legacy movie modal: deferring main-run-loop timers during native playback");
-    }
 }
 
 - (())pause {
@@ -225,7 +222,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())stop {
     // Stopping a different/finished controller must not stop a replacement.
     if State::get(env).active.as_ref().is_some_and(|a| a.player == this) {
-        cancel_active(env);
+        if env.options.legacy_movie_stop_notify {
+            // Some early apps wait for PlaybackDidFinish even when the app
+            // itself requests a stop (e.g. a splash-screen timeout).
+            // Queue exactly one completion using the same lifecycle as Skip.
+            // Deliver it from the main run loop, not inside the guest's stop
+            // call, so its cleanup can return before the observer runs.
+            log!("Legacy movie stop: reporting guest-requested playback completion");
+            finish_active(env, FINISH_SKIPPED);
+        } else {
+            cancel_active(env);
+        }
     }
 }
 
@@ -331,18 +338,6 @@ fn finish_active(env: &mut Environment, reason: NSInteger) {
         enqueue_notification(env, MPMoviePlayerPlaybackDidFinishNotification, active.player, Some(reason));
         release(env, active.player);
     }
-}
-
-/// Some early full-screen movie users assume their game timer will not run
-/// while the movie is displayed. Keep native events and completion polling
-/// alive, but defer timer callbacks on the main run loop until the movie ends.
-/// Simulated playback and other applications retain their normal timing.
-pub(super) fn defers_main_run_loop_timers(env: &mut Environment) -> bool {
-    env.options.legacy_movie_modal
-        && State::get(env)
-            .active
-            .as_ref()
-            .is_some_and(|active| matches!(active.backend, Backend::Native { .. }))
 }
 
 /// For use by `NSRunLoop` via [super::handle_players]. Native completion and

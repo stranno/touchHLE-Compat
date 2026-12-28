@@ -36,11 +36,6 @@ pub struct State {
     movie_player: movie_player::State,
 }
 
-/// Whether an opt-in legacy full-screen movie is covering the app.
-pub fn defers_main_run_loop_timers(env: &mut crate::Environment) -> bool {
-    movie_player::defers_main_run_loop_timers(env)
-}
-
 /// For use by `NSRunLoop`: check media players' status, send notifications if
 /// necessary.
 pub fn handle_players(env: &mut crate::Environment) {

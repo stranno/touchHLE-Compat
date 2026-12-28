@@ -64,7 +64,7 @@ pub struct Options {
     pub legacy_2d_audio: bool,
     pub trism_menu_sound: bool,
     pub native_movies: bool,
-    pub legacy_movie_modal: bool,
+    pub legacy_movie_stop_notify: bool,
     pub movie_rotation: u16,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
@@ -109,7 +109,7 @@ impl Default for Options {
             legacy_2d_audio: false,
             trism_menu_sound: false,
             native_movies: true,
-            legacy_movie_modal: false,
+            legacy_movie_stop_notify: false,
             movie_rotation: 0,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
@@ -291,10 +291,10 @@ impl Options {
             self.native_movies = true;
         } else if arg == "--no-native-movies" {
             self.native_movies = false;
-        } else if arg == "--legacy-movie-modal" {
-            self.legacy_movie_modal = true;
-        } else if arg == "--no-legacy-movie-modal" {
-            self.legacy_movie_modal = false;
+        } else if arg == "--legacy-movie-stop-notify" {
+            self.legacy_movie_stop_notify = true;
+        } else if arg == "--no-legacy-movie-stop-notify" {
+            self.legacy_movie_stop_notify = false;
         } else if let Some(value) = arg.strip_prefix("--movie-rotation=") {
             self.movie_rotation = match value {
                 "0" => 0,
