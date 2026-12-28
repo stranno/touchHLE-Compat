@@ -249,3 +249,6 @@ com.nny.snowcraftgame: --no-compat-trace --legacy-2d-audio --legacy-ui-layout --
 
 # Bejeweled 2 (2008): resources requested under the sandbox home rather than the app bundle.
 com.popcap.bejeweled2: --legacy-bundle-resource-paths
+
+# Tetris (2008): the tutorial videos have sideways picture data and no rotation metadata.
+com.ea.tetris: --movie-rotation=90

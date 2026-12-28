@@ -348,3 +348,7 @@ Movie playback (Windows / Android):
         Skip movies using the previous simulated completion behavior.
     --native-movies
         Use the native local-file movie player (default).
+    --movie-rotation=<0|90|180|270>
+        Clockwise display correction for local MP4/MOV-family videos with
+        an identity track matrix (default: 0). Only the temporary copy is
+        changed; video and audio are not re-encoded.

@@ -63,6 +63,7 @@ pub struct Options {
     pub legacy_objc_cache: bool,
     pub legacy_2d_audio: bool,
     pub native_movies: bool,
+    pub movie_rotation: u16,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
     pub network_access: bool,
@@ -105,6 +106,7 @@ impl Default for Options {
             legacy_objc_cache: false,
             legacy_2d_audio: false,
             native_movies: true,
+            movie_rotation: 0,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
             network_access: false,
@@ -281,6 +283,14 @@ impl Options {
             self.native_movies = true;
         } else if arg == "--no-native-movies" {
             self.native_movies = false;
+        } else if let Some(value) = arg.strip_prefix("--movie-rotation=") {
+            self.movie_rotation = match value {
+                "0" => 0,
+                "90" => 90,
+                "180" => 180,
+                "270" => 270,
+                _ => return Err("--movie-rotation= must be 0, 90, 180 or 270".to_string()),
+            };
         } else if arg == "--print-fps" {
             self.print_fps = true;
         } else if let Some(value) = arg.strip_prefix("--fps-limit=") {

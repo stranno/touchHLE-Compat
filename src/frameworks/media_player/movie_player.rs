@@ -280,6 +280,14 @@ fn start_movie(env: &mut Environment, url: id) -> Result<(), String> {
     let reader = env.fs.open(path.as_ref()).map_err(|_| format!("could not open {path:?}"))?;
     let file = TempMovie::copy_from(&base, &extension, reader)
         .map_err(|e| format!("could not extract {path:?}: {e}"))?;
+    let rotation = env.options.movie_rotation;
+    if rotation != 0 && matches!(extension.as_str(), "m4v" | "mp4" | "mov" | "3gp" | "3g2") {
+        match file.apply_rotation(rotation) {
+            Ok(true) => log!("Native movie: applied {rotation} degree clockwise display rotation"),
+            Ok(false) => log!("Native movie: existing display transform or no suitable video track"),
+            Err(e) => log!("Native movie: display rotation unavailable: {e}"),
+        }
+    }
     env.on_parent_stack_in_coroutine(move |window, _| window.start_native_movie(file))?;
     log!("Native movie started: {path:?}");
     Ok(())
