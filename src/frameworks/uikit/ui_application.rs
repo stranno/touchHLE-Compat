@@ -199,18 +199,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         .uikit
         .ui_view
         .ui_window
-        .windows
-        .contains(&key_window));
+        .level(key_window)
+        .is_some());
     key_window
 }
 
 - (id)windows {
-    let windows: Vec<id> = (*env
-        .framework_state
-        .uikit
-        .ui_view
-        .ui_window
-        .windows).to_vec();
+    let windows = env.framework_state.uikit.ui_view.ui_window.windows();
     for window in &windows {
         retain(env, *window);
     }

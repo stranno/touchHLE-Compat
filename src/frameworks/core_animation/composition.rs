@@ -80,7 +80,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         }
     }
     let mut animation_state = animation::State::default();
-    let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
+    let windows = env.framework_state.uikit.ui_view.ui_window.windows();
     if !windows.iter().any(|&window| !msg![env; window isHidden]) {
         log_dbg!("No visible windows, skipping composition");
         return None;
@@ -362,7 +362,6 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     let layers_start = crate::diagnostics::time_start();
 
     // Assumes the windows in the list are ordered back-to-front.
-    // TODO: this may not be correct once we support windowLevel.
     for root_layer in window_layers {
         // Here's where the actual drawing happens
         unsafe {

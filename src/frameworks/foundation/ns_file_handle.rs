@@ -133,6 +133,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (())synchronizeFile {
+    let fd = env.objc.borrow::<NSFileHandleHostObject>(this).fd;
+    if posix_io::fsync(env, fd) == -1 {
+        // TODO: Raise NSFileHandleOperationException like other file I/O failures.
+        panic!("synchronizeFile failed for fd {}", fd)
+    }
+}
+
 - (())closeFile {
     // file is closed on dealloc
     // TODO: keep closed state and raise an exception

@@ -12,7 +12,7 @@
 use super::UIViewHostObject;
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
-use crate::frameworks::core_graphics::{CGPoint, CGRect};
+use crate::frameworks::core_graphics::{CGFloat, CGPoint, CGRect};
 use crate::frameworks::foundation::ns_string;
 use crate::frameworks::uikit::ui_application::{
     UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight,
@@ -24,15 +24,50 @@ use crate::frameworks::uikit::ui_device::{
 };
 use crate::objc::{id, msg, msg_class, msg_super, nil, objc_classes, ClassExports};
 
+const UIWindowLevelNormal: CGFloat = 0.0;
+const UIWindowLevelStatusBar: CGFloat = 1000.0;
+const UIWindowLevelAlert: CGFloat = 2000.0;
+
 #[derive(Default)]
 pub struct State {
-    /// List of visible windows for internal purposes. Non-retaining!
-    ///
-    /// This is public because Core Animation also uses it.
-    pub windows: Vec<id>,
+    /// All windows, including hidden ones, ordered back to front. Non-retaining.
+    windows: Vec<(id, CGFloat)>,
     /// The most recent window which received `makeKeyAndVisible` message.
     /// Non-retaining!
     pub key_window: Option<id>,
+}
+
+impl State {
+    /// Snapshot the order before sending messages that may change the list.
+    pub fn windows(&self) -> Vec<id> {
+        self.windows.iter().map(|&(window, _)| window).collect()
+    }
+
+    pub fn level(&self, window: id) -> Option<CGFloat> {
+        self.windows
+            .iter()
+            .find(|&&(w, _)| w == window)
+            .map(|&(_, level)| level)
+    }
+
+    fn remove(&mut self, window: id) {
+        let idx = self.windows.iter().position(|&(w, _)| w == window).unwrap();
+        self.windows.remove(idx);
+    }
+
+    fn insert(&mut self, window: id, level: CGFloat) {
+        // Put a new window above its peers, below every higher level.
+        let idx = self.windows.partition_point(|&(_, other)| other <= level);
+        self.windows.insert(idx, (window, level));
+    }
+
+    fn set_level(&mut self, window: id, level: CGFloat) {
+        if level.is_nan() || self.level(window) == Some(level) {
+            return;
+        }
+        self.remove(window);
+        self.insert(window, level);
+    }
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -50,12 +85,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     // a notification.
     () = msg_super![env; this setHidden:true];
 
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    list.push(this);
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    state.insert(this, UIWindowLevelNormal);
     log_dbg!(
         "New window: {:?}. New list of all windows: {:?}",
         this,
-        list,
+        state.windows,
     );
 
     this
@@ -69,12 +104,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     // a notification.
     () = msg_super![env; this setHidden:true];
 
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    list.push(this);
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    state.insert(this, UIWindowLevelNormal);
     log_dbg!(
         "New window: {:?}. New list of all windows: {:?}",
         this,
-        list,
+        state.windows,
     );
 
     this
@@ -86,15 +121,22 @@ pub const CLASSES: ClassExports = objc_classes! {
             env.framework_state.uikit.ui_view.ui_window.key_window = None;
         }
     }
-    let list = &mut env.framework_state.uikit.ui_view.ui_window.windows;
-    let idx = list.iter().position(|&w| w == this).unwrap();
-    list.remove(idx);
+    let state = &mut env.framework_state.uikit.ui_view.ui_window;
+    state.remove(this);
     log_dbg!(
         "Deallocating window {:?}. New list of all windows: {:?}",
         this,
-        list,
+        state.windows,
     );
     msg_super![env; this dealloc]
+}
+
+- (CGFloat)windowLevel {
+    env.framework_state.uikit.ui_view.ui_window.level(this).unwrap()
+}
+
+- (())setWindowLevel:(CGFloat)level {
+    env.framework_state.uikit.ui_view.ui_window.set_level(this, level);
 }
 
 - (())setHidden:(bool)is_hidden {
@@ -258,6 +300,33 @@ pub const UIKeyboardBoundsUserInfoKey: &str = "UIKeyboardBoundsUserInfoKey";
 
 pub const CONSTANTS: ConstantExports = &[
     (
+        "_UIWindowLevelNormal",
+        HostConstant::Custom(|env| {
+            env.mem
+                .alloc_and_write(UIWindowLevelNormal)
+                .cast()
+                .cast_const()
+        }),
+    ),
+    (
+        "_UIWindowLevelStatusBar",
+        HostConstant::Custom(|env| {
+            env.mem
+                .alloc_and_write(UIWindowLevelStatusBar)
+                .cast()
+                .cast_const()
+        }),
+    ),
+    (
+        "_UIWindowLevelAlert",
+        HostConstant::Custom(|env| {
+            env.mem
+                .alloc_and_write(UIWindowLevelAlert)
+                .cast()
+                .cast_const()
+        }),
+    ),
+    (
         "_UIWindowDidBecomeKeyNotification",
         HostConstant::NSString(UIWindowDidBecomeKeyNotification),
     ),
@@ -282,3 +351,30 @@ pub const CONSTANTS: ConstantExports = &[
         HostConstant::NSString(UIKeyboardBoundsUserInfoKey),
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_order_tracks_levels_without_changing_key_window() {
+        let mut state = State::default();
+        let a = id::from_bits(1);
+        let b = id::from_bits(2);
+        let c = id::from_bits(3);
+        state.insert(a, UIWindowLevelNormal);
+        state.key_window = Some(a);
+        state.set_level(a, UIWindowLevelAlert);
+        state.insert(b, UIWindowLevelNormal);
+        state.insert(c, UIWindowLevelNormal);
+        state.set_level(b, UIWindowLevelNormal);
+        assert_eq!(state.windows(), [b, c, a]);
+        state.set_level(c, -0.5);
+        assert_eq!(state.windows(), [c, b, a]);
+        state.set_level(a, UIWindowLevelNormal);
+        assert_eq!(state.level(a), Some(0.0));
+        assert_eq!(state.key_window, Some(a));
+        state.remove(c);
+        assert_eq!(state.windows(), [b, a]);
+    }
+}

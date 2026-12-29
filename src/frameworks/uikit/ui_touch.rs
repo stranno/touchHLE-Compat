@@ -218,8 +218,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         let &UITouchHostObject { location, .. } = env.objc.borrow(touch);
 
         // Assumes the windows in the list are ordered back-to-front.
-        // TODO: this may not be correct once we support windowLevel.
-        let windows = env.framework_state.uikit.ui_view.ui_window.windows.clone();
+        let windows = env.framework_state.uikit.ui_view.ui_window.windows();
         let Some((window, location_in_window)) = windows.into_iter().rev().find_map(|window| {
             let location_in_window: CGPoint =
                 msg![env; window convertPoint:location fromWindow:nil];
