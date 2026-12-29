@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -3653,6 +3654,53 @@ CFDictionaryValueCallBacks testValueCallBacks = {
     0, // version
     TestValueRetain, TestValueRelease, NULL, TestValueEqual};
 
+int test_bsd_memory_operations() {
+  // Use indirect calls to exercise the guest imports even with Clang builtins.
+  void (*volatile copy)(const void *, void *, size_t) = bcopy;
+  int (*volatile compare)(const void *, const void *, size_t) = bcmp;
+  char data[] = "abcdef";
+  copy(data, data + 1, 5);
+  if (compare(data, "aabcde", 6) != 0)
+    return -1;
+  copy(data + 1, data, 5);
+  if (compare(data, "abcdee", 6) != 0 || compare(data, "abcdef", 6) == 0)
+    return -2;
+  return 0;
+}
+
+int test_CFMutableDictionary_CapacityHint() {
+  int keys[6];
+  CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 5, NULL, NULL);
+  if (!dict || CFDictionaryGetCount(dict) != 0)
+    return -1;
+  for (int i = 0; i < 6; i++)
+    CFDictionarySetValue(dict, &keys[i], kCFNull);
+  int ok = kCFNull != NULL && CFDictionaryGetCount(dict) == 6 &&
+           CFDictionaryGetValue(dict, &keys[5]) == kCFNull;
+  CFRelease(dict);
+  return ok ? 0 : -2;
+}
+
+int test_CFMutableDictionary_IndependentCallbacks() {
+  char key[] = "key", value[] = "value";
+  CFMutableDictionaryRef dict =
+      CFDictionaryCreateMutable(NULL, 5, &testKeyCallBacks, NULL);
+  CFDictionarySetValue(dict, key, value);
+  int ok = CFDictionaryGetValue(dict, "key") == value;
+  CFDictionaryRemoveValue(dict, key);
+  CFRelease(dict);
+  if (!ok)
+    return -1;
+
+  dict = CFDictionaryCreateMutable(NULL, 5, NULL, &testValueCallBacks);
+  CFDictionarySetValue(dict, key, value);
+  const char *copy = CFDictionaryGetValue(dict, key);
+  ok = copy && copy != value && strcmp(copy, value) == 0;
+  CFDictionaryRemoveValue(dict, key);
+  CFRelease(dict);
+  return ok ? 0 : -2;
+}
+
 int test_CFMutableDictionary_CustomCallbacks_PrimitiveTypes() {
   // Reset counters
   keyRetainCount = keyReleaseCount = keyEqualCount = keyHashCount = 0;
@@ -6725,6 +6773,9 @@ struct {
     FUNC_DEF(test_NSConditionLock_tryLock_contended),
     FUNC_DEF(test_NSConditionLock_producer_consumer),
     FUNC_DEF(test_CFMutableDictionary_NullCallbacks),
+    FUNC_DEF(test_bsd_memory_operations),
+    FUNC_DEF(test_CFMutableDictionary_CapacityHint),
+    FUNC_DEF(test_CFMutableDictionary_IndependentCallbacks),
     FUNC_DEF(test_CFMutableDictionary_CustomCallbacks_PrimitiveTypes),
     FUNC_DEF(test_CFMutableDictionary_CustomCallbacks_CFTypes),
     FUNC_DEF(test_lrint),

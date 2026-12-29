@@ -64,6 +64,15 @@ fn strtok(env: &mut Environment, s: MutPtr<u8>, sep: ConstPtr<u8>) -> MutPtr<u8>
 
 // Functions shared with wchar.rs
 
+fn bcopy(env: &mut Environment, src: ConstVoidPtr, dest: MutVoidPtr, size: GuestUSize) {
+    // BSD bcopy takes the source first and permits overlapping ranges.
+    memmove(env, dest, src, size);
+}
+
+fn bcmp(env: &mut Environment, a: ConstVoidPtr, b: ConstVoidPtr, size: GuestUSize) -> i32 {
+    memcmp(env, a, b, size)
+}
+
 fn bzero(env: &mut Environment, dest: MutVoidPtr, count: GuestUSize) {
     memset(env, dest, 0, count);
 }
@@ -315,6 +324,8 @@ fn strlcpy(
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(strtok(_, _)),
+    export_c_func!(bcopy(_, _, _)),
+    export_c_func!(bcmp(_, _, _)),
     export_c_func!(bzero(_, _)),
     // Functions shared with wchar.rs
     export_c_func!(memset(_, _, _)),
