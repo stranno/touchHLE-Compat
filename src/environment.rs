@@ -1908,11 +1908,10 @@ impl Environment {
                     }
                     ThreadBlock::FileObjectLock(file_ptr) => {
                         // TODO: fairness
-                        let acquired = self.libc_state.stdio.try_acquire_file_object_lock(
-                            &mut self.mem,
-                            file_ptr,
-                            thread_id,
-                        );
+                        let acquired = self
+                            .libc_state
+                            .stdio
+                            .try_acquire_file_object_lock(file_ptr, thread_id);
                         if acquired {
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;

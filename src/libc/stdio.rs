@@ -13,7 +13,7 @@ use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant}
 use crate::fs::GuestPath;
 use crate::libc::errno::{get_errno, set_errno, EBUSY, EEXIST};
 use crate::libc::string::strlen;
-use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr, SafeRead};
+use crate::mem::{ConstPtr, ConstVoidPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr, SafeRead};
 use crate::Environment;
 
 use crate::environment::{ThreadBlock, ThreadId};
@@ -27,6 +27,7 @@ pub mod printf;
 
 const EOF: i32 = -1;
 
+#[derive(Default)]
 struct FILEHostObject {
     /// `ungetc()` implementation
     pushbacks: Vec<u8>,
@@ -50,30 +51,19 @@ impl State {
     fn get_mut(env: &mut Environment) -> &mut Self {
         &mut env.libc_state.stdio
     }
-    fn get_file_host_obj_mut(
-        &mut self,
-        mem: &mut Mem,
-        file_ptr: MutPtr<FILE>,
-    ) -> &mut FILEHostObject {
-        let FILE { fd } = mem.read(file_ptr);
-        if matches!(fd, STDIN_FILENO | STDOUT_FILENO | STDERR_FILENO)
-            && !self.file_streams.contains_key(&file_ptr)
-        {
-            // Special case, need to do a lazy creation of host object
-            self.file_streams.insert(
-                file_ptr,
-                FILEHostObject {
-                    pushbacks: Vec::new(),
-                    lock_count: 0,
-                    owning_thread: None,
-                },
-            );
-        }
+    // Register all streams at creation, including stdin/out/err. Inferring
+    // stdin from a zero descriptor can resurrect a freed, zeroed FILE.
+    fn new_stream(env: &mut Environment, fd: posix_io::FileDescriptor) -> MutPtr<FILE> {
+        let ptr = env.mem.alloc_and_write(FILE { fd });
+        let streams = &mut Self::get_mut(env).file_streams;
+        assert!(streams.insert(ptr, FILEHostObject::default()).is_none());
+        ptr
+    }
+    fn get_file_host_obj_mut(&mut self, file_ptr: MutPtr<FILE>) -> &mut FILEHostObject {
         self.file_streams.get_mut(&file_ptr).unwrap()
     }
     pub(crate) fn try_acquire_file_object_lock(
         &mut self,
-        mem: &mut Mem,
         file_ptr: MutPtr<FILE>,
         thread_id: ThreadId,
     ) -> bool {
@@ -81,7 +71,7 @@ impl State {
             lock_count,
             owning_thread,
             ..
-        } = self.get_file_host_obj_mut(mem, file_ptr);
+        } = self.get_file_host_obj_mut(file_ptr);
         if *lock_count == 0 {
             assert!(owning_thread.is_none());
             *lock_count = 1;
@@ -98,10 +88,7 @@ fn _touchHLE_check_file_object_lock(env: &mut Environment, file_ptr: MutPtr<FILE
         lock_count,
         owning_thread,
         ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     // Technically, stdio should use same locking mechanism as `flockfile`.
     // Practically, we don't need that as we are single host threaded.
     //
@@ -154,19 +141,7 @@ fn fopen(env: &mut Environment, filename: ConstPtr<u8>, mode: ConstPtr<u8>) -> M
 
     match posix_io::open_direct(env, filename, flags) {
         -1 => Ptr::null(),
-        fd => {
-            let res = env.mem.alloc_and_write(FILE { fd });
-            assert!(!State::get_mut(env).file_streams.contains_key(&res));
-            State::get_mut(env).file_streams.insert(
-                res,
-                FILEHostObject {
-                    pushbacks: Vec::new(),
-                    lock_count: 0,
-                    owning_thread: None,
-                },
-            );
-            res
-        }
+        fd => State::new_stream(env, fd),
     }
 }
 
@@ -194,7 +169,7 @@ fn fread(
     let to_copy: GuestUSize = env
         .libc_state
         .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr)
+        .get_file_host_obj_mut(file_ptr)
         .pushbacks
         .len()
         .min(total_size as usize)
@@ -213,10 +188,9 @@ fn fread(
             return 0;
         }
 
-        let FILEHostObject { ref mut pushbacks, .. } = env
-            .libc_state
-            .stdio
-            .get_file_host_obj_mut(&mut env.mem, file_ptr);
+        let FILEHostObject {
+            ref mut pushbacks, ..
+        } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
         let offset = pushbacks.len() - to_copy as usize;
         let dest = env.mem.bytes_at_mut(buffer.cast(), to_copy);
         for (byte, pushed_back) in dest.iter_mut().zip(pushbacks[offset..].iter().rev()) {
@@ -259,10 +233,7 @@ fn fgetc(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
     let FILE { fd } = env.mem.read(file_ptr);
     let FILEHostObject {
         ref mut pushbacks, ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     if let Some(pushback) = pushbacks.pop() {
         let new_offset = posix_io::lseek(env, fd, 1, SEEK_CUR);
         assert!(new_offset > 0); // TODO: handle error
@@ -308,10 +279,7 @@ fn ungetc(env: &mut Environment, c: i32, file_ptr: MutPtr<FILE>) -> i32 {
     assert!(new_offset >= 0); // TODO: handle error
     let FILEHostObject {
         ref mut pushbacks, ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     pushbacks.push(c.try_into().unwrap());
     log_dbg!("ungetc pushbacks: {:?}", pushbacks);
     c
@@ -440,10 +408,7 @@ fn fseeko(env: &mut Environment, file_ptr: MutPtr<FILE>, offset: off_t, whence: 
         _cur_pos => {
             let FILEHostObject {
                 ref mut pushbacks, ..
-            } = env
-                .libc_state
-                .stdio
-                .get_file_host_obj_mut(&mut env.mem, file_ptr);
+            } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
             pushbacks.clear();
             0
         }
@@ -484,15 +449,6 @@ fn fclose(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
 
     _touchHLE_check_file_object_lock(env, file_ptr);
 
-    // This is needed in order to force lazy instantiation
-    // of stdin-like host object.
-    // Why the app may need to close stdin?
-    // The answer is left as an exercise for the reader.
-    _ = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
-
     let FILE { fd } = env.mem.read(file_ptr);
     if matches!(fd, STDIN_FILENO | STDOUT_FILENO | STDERR_FILENO) {
         log!(
@@ -516,6 +472,11 @@ fn ferror(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
 
+    // Some early apps query ferror after fclose. This is undefined in C.
+    // Report no pending error without touching the released guest memory.
+    if !State::get_mut(env).file_streams.contains_key(&file_ptr) {
+        return 0;
+    }
     _touchHLE_check_file_object_lock(env, file_ptr);
 
     log!("TODO: ferror() support.");
@@ -535,10 +496,7 @@ fn fsetpos(env: &mut Environment, file_ptr: MutPtr<FILE>, pos: ConstPtr<fpos_t>)
     } else {
         let FILEHostObject {
             ref mut pushbacks, ..
-        } = env
-            .libc_state
-            .stdio
-            .get_file_host_obj_mut(&mut env.mem, file_ptr);
+        } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
         pushbacks.clear();
         0
     }
@@ -657,19 +615,7 @@ fn tmpfile(env: &mut Environment) -> MutPtr<FILE> {
             assert!(get_errno(env) != EEXIST); // TODO
             Ptr::null()
         }
-        fd => {
-            let res = env.mem.alloc_and_write(FILE { fd });
-            assert!(!State::get_mut(env).file_streams.contains_key(&res));
-            State::get_mut(env).file_streams.insert(
-                res,
-                FILEHostObject {
-                    pushbacks: Vec::new(),
-                    lock_count: 0,
-                    owning_thread: None,
-                },
-            );
-            res
-        }
+        fd => State::new_stream(env, fd),
     };
     assert!(!res.is_null());
     // Unlinking the file immediately.
@@ -691,10 +637,7 @@ fn flockfile(env: &mut Environment, file_ptr: MutPtr<FILE>) {
         ref mut lock_count,
         ref mut owning_thread,
         ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     match owning_thread {
         Some(thread_id) if *thread_id != env.current_thread => {
             env.yield_thread(ThreadBlock::FileObjectLock(file_ptr));
@@ -711,10 +654,7 @@ fn ftrylockfile(env: &mut Environment, file_ptr: MutPtr<FILE>) -> i32 {
         ref mut lock_count,
         ref mut owning_thread,
         ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     match owning_thread {
         Some(thread_id) if *thread_id != env.current_thread => EBUSY,
         _ => {
@@ -730,10 +670,7 @@ fn funlockfile(env: &mut Environment, file_ptr: MutPtr<FILE>) {
         ref mut lock_count,
         ref mut owning_thread,
         ..
-    } = env
-        .libc_state
-        .stdio
-        .get_file_host_obj_mut(&mut env.mem, file_ptr);
+    } = env.libc_state.stdio.get_file_host_obj_mut(file_ptr);
     assert_eq!(*owning_thread, Some(env.current_thread));
     *lock_count = lock_count.checked_sub(1).unwrap();
     if *lock_count == 0 {
@@ -745,24 +682,21 @@ pub const CONSTANTS: ConstantExports = &[
     (
         "___stdinp",
         HostConstant::Custom(|env| -> ConstVoidPtr {
-            let ptr = env.mem.alloc_and_write(FILE { fd: STDIN_FILENO });
-            // Note: Host object would be created lazily
+            let ptr = State::new_stream(env, STDIN_FILENO);
             env.mem.alloc_and_write(ptr).cast().cast_const()
         }),
     ),
     (
         "___stdoutp",
         HostConstant::Custom(|env| -> ConstVoidPtr {
-            let ptr = env.mem.alloc_and_write(FILE { fd: STDOUT_FILENO });
-            // Note: Host object would be created lazily
+            let ptr = State::new_stream(env, STDOUT_FILENO);
             env.mem.alloc_and_write(ptr).cast().cast_const()
         }),
     ),
     (
         "___stderrp",
         HostConstant::Custom(|env| -> ConstVoidPtr {
-            let ptr = env.mem.alloc_and_write(FILE { fd: STDERR_FILENO });
-            // Note: Host object would be created lazily
+            let ptr = State::new_stream(env, STDERR_FILENO);
             env.mem.alloc_and_write(ptr).cast().cast_const()
         }),
     ),
