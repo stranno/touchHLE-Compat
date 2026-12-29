@@ -8,6 +8,7 @@ This is not an official touchHLE release, a native port of any game, or a replac
 
 | Investigation | Status |
 | --- | --- |
+| [Texas Hold’em 1.0](dev-docs/texas-holdem.md) | Played and resumed a Garage hand in Single Player on Linux. Tested portrait and landscape at launch. Multiplayer unverified. |
 | [Bomberman Touch 1.0](dev-docs/bomberman-touch.md) | Reached Jungle Area, tested movement and bombs, and reloaded a save after restarting. See the linked investigation for both crashes and test coverage. |
 | SnowCraft | Gameplay, graphics, audio and input tested on Windows and Android during the investigation. The `snowcraft` branch freezes the v0.1.9 compatibility baseline with tracing disabled by default. |
 | Paper Titans | Experimental startup work on `legacy-compat-diag`. ARMv7/iOS 6 initialization progressed to the application delegate, but the game is not playable. Significant framework and OpenGL ES 2.0 support is still missing. |
