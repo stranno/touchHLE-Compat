@@ -128,7 +128,7 @@ untested.
 
 The Android tester could play hands and pause by touching two corners.
 The character animations looked consistent with the game. A comparison
-of the audio with an iPod touch is pending. Rotating the phone did not
+of the audio with an iPod touch is pending. Before the fix, rotating the phone did not
 switch cameras, even though tilt steering worked in Cro-Mag Rally.
 
 Steering consumes a stream of acceleration samples. HoldEm subscribes to
@@ -143,6 +143,12 @@ the emulated device before UIKit posts the notification. HoldEm itself
 chooses the camera. Flat, diagonal, upside-down and high-acceleration
 readings cancel a pending change. Other profiles retain their defaults.
 
+The tester confirmed that rotating a physical Android phone during a hand
+switched the camera to the overhead table with the
+[ARM64 build of `f4b6d2df`](https://github.com/stranno/touchHLE-Compat/actions/runs/52626474054).
+The landscape screenshot showed upright Spanish betting labels, euro
+amounts and the player’s four of clubs and jack of diamonds.
+
 ### Reproducing the live switch
 
 * On Linux without a sensor, add `--x-tilt-range=180 --y-tilt-range=180`.
@@ -154,7 +160,7 @@ readings cancel a pending change. Other profiles retain their defaults.
 * On an Android phone with a portrait natural orientation, use the updated
   default options file. Hold the phone upright during a hand, turn it 90°
   each way, returning to portrait between turns. Verify the camera,
-  upright text and touch targets. This physical test is still pending.
+  upright text and touch targets.
   Check the log for `--auto-orientation` and `Device tilt:` transitions
   to distinguish profile loading, tilt detection and display issues.
 * For a fixed overhead view use `--no-auto-orientation --landscape-left`.
