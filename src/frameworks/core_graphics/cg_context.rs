@@ -72,7 +72,8 @@ type ContextState = (
     CGFontRef,                            // font
     CGFloat,                              // font size
     CGBlendMode,                          // blend mode
-    CGFloat,                             // global alpha
+    CGFloat,                              // global alpha
+    CGFloat,                              // character spacing
 );
 
 pub(super) struct CGContextHostObject {
@@ -82,6 +83,7 @@ pub(super) struct CGContextHostObject {
     pub(super) path: Path,
     pub(super) font: CGFontRef,
     pub(super) font_size: CGFloat,
+    pub(super) character_spacing: CGFloat,
     /// Current transform.
     pub(super) transform: CGAffineTransform,
     pub(super) blend_mode: CGBlendMode,
@@ -314,6 +316,7 @@ fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) {
         host_obj.font_size,
         host_obj.blend_mode,
         host_obj.alpha,
+        host_obj.character_spacing,
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
@@ -333,6 +336,7 @@ fn CGContextRestoreGState(env: &mut Environment, context: CGContextRef) {
     host_obj.font_size = state.3;
     host_obj.blend_mode = state.4;
     host_obj.alpha = state.5;
+    host_obj.character_spacing = state.6;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -360,6 +364,34 @@ fn CGContextSetShouldSmoothFonts(_env: &mut Environment, context: CGContextRef, 
         context,
         should
     );
+}
+
+fn CGContextFlush(env: &mut Environment, context: CGContextRef) {
+    // Bitmap drawing writes directly to the pixel buffer. No queued work.
+    let CGContextSubclass::CGBitmapContext(_) =
+        env.objc.borrow::<CGContextHostObject>(context).subclass;
+}
+
+fn CGContextSelectFont(
+    env: &mut Environment,
+    context: CGContextRef,
+    name: ConstPtr<u8>,
+    size: CGFloat,
+    _encoding: u32,
+) {
+    // Encoding only affects byte-string drawing. Glyph APIs use explicit IDs.
+    let name = env.mem.cstr_at_utf8(name).unwrap().to_owned();
+    let face = uikit::ui_font::named_font(env, &name);
+    let font = super::cg_font::create_font(env, face);
+    CGContextSetFont(env, context, font);
+    CGFontRelease(env, font);
+    CGContextSetFontSize(env, context, size);
+}
+
+fn CGContextSetCharacterSpacing(env: &mut Environment, context: CGContextRef, spacing: CGFloat) {
+    env.objc
+        .borrow_mut::<CGContextHostObject>(context)
+        .character_spacing = spacing;
 }
 
 fn CGContextSetFont(env: &mut Environment, context: CGContextRef, font: CGFontRef) {
@@ -424,6 +456,9 @@ fn CGContextShowGlyphsAtPoint(
     font.draw_glyphs(
         font_size,
         glyph_ids,
+        env.objc
+            .borrow::<CGContextHostObject>(context)
+            .character_spacing,
         (x, y),
         text_transform,
         |raster_glyph| {
@@ -497,6 +532,9 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetInterpolationQuality(_, _)),
     export_c_func!(CGContextSetAllowsAntialiasing(_, _)),
     export_c_func!(CGContextSetShouldSmoothFonts(_, _)),
+    export_c_func!(CGContextFlush(_)),
+    export_c_func!(CGContextSelectFont(_, _, _, _)),
+    export_c_func!(CGContextSetCharacterSpacing(_, _)),
     export_c_func!(CGContextSetFont(_, _)),
     export_c_func!(CGContextSetFontSize(_, _)),
     export_c_func!(CGContextSetTextDrawingMode(_, _)),

@@ -20,6 +20,7 @@ use owned_ttf_parser::AsFaceRef;
 use rusttype::{vector, GlyphId, Point, Scale};
 use std::io::Read;
 
+#[derive(Clone)]
 pub struct Font {
     font: rusttype::Font<'static>,
     scale_factor: f32,
@@ -486,6 +487,7 @@ impl Font {
         &self,
         font_size: f32,
         glyphs: I,
+        character_spacing: f32,
         origin: (f32, f32),
         text_transform: CGAffineTransform,
         mut draw_glyph: F,
@@ -535,7 +537,7 @@ impl Font {
                 let w = g.h_metrics().advance_width;
                 let next = g.positioned(start + vector(*x, 0.0));
                 *last = Some(next.id());
-                *x += w;
+                *x += w + character_spacing * tmp_font_scale;
                 Some(next)
             });
         for glyph in iter {

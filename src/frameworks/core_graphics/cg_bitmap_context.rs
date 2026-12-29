@@ -90,6 +90,7 @@ pub fn CGBitmapContextCreate(
         path: Default::default(),
         font: Ptr::null(),
         font_size: 14.0,
+        character_spacing: 0.0,
         transform: CGAffineTransformIdentity,
         blend_mode: kCGBlendModeNormal,
         text_transform: None,
