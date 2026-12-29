@@ -258,3 +258,6 @@ com.ea.scrabble: --movie-rotation=90 --legacy-movie-stop-notify
 
 # Sudoku (2008): sideways intro; splash timeout expects a finish notification on stop.
 com.ea.sudoku: --movie-rotation=90 --legacy-movie-stop-notify
+
+# Texas Hold'em: switch between first-person and overhead play on rotation.
+com.apple.Holdem: --auto-orientation

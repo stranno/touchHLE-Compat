@@ -985,24 +985,35 @@ impl Window {
         }
     }
 
+    /// SDL reports acceleration away from gravity in m/s². Convert to
+    /// device axes in g, independent of the current display rotation.
+    fn device_gravity(&self) -> Option<(f32, f32, f32)> {
+        let sdl2::sensor::SensorData::Accel([x, y, z]) =
+            self.accelerometer.as_ref()?.get_data().ok()?
+        else {
+            return None;
+        };
+        const G: f32 = 9.80665;
+        Some((-x / G, -y / G, -z / G))
+    }
+
+    /// Controller steering must not rotate the device. Allow explicit
+    /// right-button tilt simulation when no physical sensor is available.
+    pub fn orientation_gravity(&self, options: &Options) -> Option<(f32, f32, f32)> {
+        if self.accelerometer.is_none()
+            && matches!(self.virtual_accelerometer_last, Some((_, _, true)))
+        {
+            return Some(self.get_acceleration(options));
+        }
+        self.device_gravity()
+    }
+
     /// Get the real or simulated accelerometer output.
     /// See also [crate::frameworks::uikit::ui_accelerometer].
     pub fn get_acceleration(&self, options: &Options) -> (f32, f32, f32) {
         if self.controllers.is_empty() || !options.analog_stick_tilt_controls {
-            if let Some(ref accelerometer) = self.accelerometer {
-                let data = accelerometer.get_data().unwrap();
-                let sdl2::sensor::SensorData::Accel(data) = data else {
-                    panic!();
-                };
-                let [x, y, z] = data;
-                // UIAcceleration reports acceleration towards gravity, but SDL2
-                // reports acceleration away from gravity.
-                let (x, y, z) = (-x, -y, -z);
-                // UIAcceleration reports acceleration in units of g-force, but
-                // SDL2 reports acceleration in units of m/s^2.
-                let gravity: f32 = 9.80665; // SDL_STANDARD_GRAVITY
-                let (x, y, z) = (x / gravity, y / gravity, z / gravity);
-                return (x, y, z);
+            if let Some(gravity) = self.device_gravity() {
+                return gravity;
             }
         }
 

@@ -16,6 +16,8 @@ use crate::objc::{
 };
 use crate::window::{get_battery_status, BatteryState, DeviceFamily, DeviceOrientation};
 
+use std::time::{Duration, Instant};
+
 pub const UIDeviceOrientationDidChangeNotification: &str =
     "UIDeviceOrientationDidChangeNotification";
 
@@ -47,6 +49,8 @@ const UIUserInterfaceIdiomPad: UIUserInterfaceIdiom = 1;
 pub struct State {
     current_device: Option<id>,
     is_generating_device_orientation_notifications: bool,
+    next_sample: Option<Instant>,
+    tilt: TiltTracker,
 }
 impl State {
     pub fn is_generating_device_orientation_notifications(&self) -> bool {
@@ -81,7 +85,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())endGeneratingDeviceOrientationNotifications {
     log_dbg!("[UIDevice endGeneratingDeviceOrientationNotifications]");
-    env.framework_state.uikit.ui_device.is_generating_device_orientation_notifications = false;
+    let state = &mut env.framework_state.uikit.ui_device;
+    state.is_generating_device_orientation_notifications = false;
+    state.tilt = TiltTracker::default();
+    state.next_sample = None;
 }
 - (bool)isGeneratingDeviceOrientationNotifications {
     let res = env.framework_state.uikit.ui_device.is_generating_device_orientation_notifications;
@@ -201,4 +208,127 @@ pub fn generate_device_orientation_notification(env: &mut Environment) {
     let name = get_static_str(env, UIDeviceOrientationDidChangeNotification);
     let device: id = msg_class![env; UIDevice currentDevice];
     let _: () = msg![env; center postNotificationName:name object:device];
+}
+
+// UIDevice notifications work even when no UIAccelerometer delegate exists.
+#[derive(Default)]
+struct TiltTracker {
+    pending: Option<(DeviceOrientation, Instant)>,
+}
+
+impl TiltTracker {
+    fn update(
+        &mut self,
+        now: Instant,
+        current: DeviceOrientation,
+        gravity: Option<(f32, f32, f32)>,
+    ) -> Option<DeviceOrientation> {
+        use DeviceOrientation::*;
+        let candidate = gravity.and_then(|(x, y, z)| {
+            // Reject shocks, near-flat readings and ambiguous diagonals.
+            let g2 = x * x + y * y + z * z;
+            if !(0.64..=1.44).contains(&g2)
+                || x.abs().max(y.abs()) < 0.60
+                || (x.abs() - y.abs()).abs() < 0.20
+            {
+                return None;
+            }
+            if x.abs() > y.abs() {
+                Some(if x < 0.0 {
+                    LandscapeLeft
+                } else {
+                    LandscapeRight
+                })
+            } else if y < 0.0 {
+                Some(Portrait)
+            } else {
+                // Leave upside-down handling to the app.
+                None
+            }
+        });
+        let Some(next) = candidate.filter(|&o| o != current) else {
+            self.pending = None;
+            return None;
+        };
+        if let Some((previous, since)) = self.pending {
+            if previous == next {
+                if now.duration_since(since) >= Duration::from_millis(250) {
+                    self.pending = None;
+                    return Some(next);
+                }
+                return None;
+            }
+        }
+        self.pending = Some((next, now));
+        None
+    }
+}
+
+pub(super) fn poll_orientation(env: &mut Environment) -> Option<Instant> {
+    let state = &env.framework_state.uikit.ui_device;
+    if !env.options.auto_orientation || !state.is_generating_device_orientation_notifications {
+        return None;
+    }
+    let now = Instant::now();
+    if let Some(due) = state.next_sample {
+        if now < due {
+            return Some(due);
+        }
+    }
+    let current = env.window().current_rotation();
+    let gravity = env.window().orientation_gravity(&env.options);
+    let state = &mut env.framework_state.uikit.ui_device;
+    let due = now + Duration::from_millis(50);
+    state.next_sample = Some(due);
+    if let Some(next) = state.tilt.update(now, current, gravity) {
+        log!("Device tilt: {:?} -> {:?}", current, next);
+        env.on_parent_stack_in_coroutine(|window, _| window.rotate_device(next));
+        generate_device_orientation_notification(env);
+    }
+    Some(due)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use DeviceOrientation::*;
+
+    #[test]
+    fn stable_tilt_switches_once_in_each_direction() {
+        let mut tracker = TiltTracker::default();
+        let mut now = Instant::now();
+        for (from, sample, to) in [
+            (Portrait, (-0.9, 0.1, -0.3), LandscapeLeft),
+            (LandscapeLeft, (0.9, 0.1, -0.3), LandscapeRight),
+            (LandscapeRight, (0.0, -0.8, -0.6), Portrait),
+        ] {
+            assert_eq!(tracker.update(now, from, Some(sample)), None);
+            now += Duration::from_millis(249);
+            assert_eq!(tracker.update(now, from, Some(sample)), None);
+            now += Duration::from_millis(1);
+            assert_eq!(tracker.update(now, from, Some(sample)), Some(to));
+            assert_eq!(tracker.update(now, to, Some(sample)), None);
+        }
+    }
+
+    #[test]
+    fn uncertain_readings_cancel_pending_rotation() {
+        let mut tracker = TiltTracker::default();
+        let mut now = Instant::now();
+        for interrupted in [
+            None,
+            Some((0.0, 0.0, -1.0)),
+            Some((0.71, -0.70, 0.0)),
+            Some((2.0, 0.0, 0.0)),
+            Some((0.0, -1.0, 0.0)),
+            Some((0.0, 1.0, 0.0)),
+        ] {
+            let left = Some((-1.0, 0.0, 0.0));
+            assert_eq!(tracker.update(now, Portrait, left), None);
+            now += Duration::from_millis(150);
+            assert_eq!(tracker.update(now, Portrait, interrupted), None);
+            now += Duration::from_millis(150);
+            assert_eq!(tracker.update(now, Portrait, left), None);
+        }
+    }
 }

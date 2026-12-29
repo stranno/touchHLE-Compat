@@ -4,7 +4,7 @@
 
 Single Player reached the Garage table in both orientations on Linux. A
 saved hand resumed after a process restart. The game used its original
-files and the emulator needed no app-specific profile. Multiplayer remains
+files. The app profile enables live rotation. Multiplayer remains
 unverified.
 
 ## 1. The Windows startup failure
@@ -114,8 +114,7 @@ null audio output. Start with a separate sandbox to protect existing saves.
    two cards returned. Tap the chips and confirm the call. The game
    displayed **Call $20**. Close normally again.
 5. Launch with `--landscape-left` and resume. The overhead table showed
-   the same cards, a $20 call and $980 remaining. Changing orientation
-   during play was not tested.
+   the same cards, a $20 call and $980 remaining.
 6. In **Settings**, check **Game Music**. It was initially off and could
    be enabled. Check music and effects on an audible target. Also verify
    the two-corner pause gesture on a multitouch device.
@@ -124,3 +123,41 @@ The Multiplayer menu opened with Play disabled in the test environment.
 The loader still reports missing CFStream properties and networking APIs.
 No peer session was attempted. Later venues and a full tournament remain
 untested.
+
+## 5. Switching cameras during a hand
+
+The Android tester could play hands and pause by touching two corners.
+The character animations looked consistent with the game. A comparison
+of the audio with an iPod touch is pending. Rotating the phone did not
+switch cameras, even though tilt steering worked in Cro-Mag Rally.
+
+Steering consumes a stream of acceleration samples. HoldEm subscribes to
+`UIDeviceOrientationDidChangeNotification` instead. Previously touchHLE
+could notify the game at launch or after a rotation requested by the app.
+A physical turn alone never updated the emulated orientation.
+
+The HoldEm profile now enables `--auto-orientation`. While the app requests
+orientation notifications, UIKit samples gravity every 50 ms independently
+of the UIAccelerometer delegate. A consistent direction for 250 ms rotates
+the emulated device before UIKit posts the notification. HoldEm itself
+chooses the camera. Flat, diagonal, upside-down and high-acceleration
+readings cancel a pending change. Other profiles retain their defaults.
+
+### Reproducing the live switch
+
+* On Linux without a sensor, add `--x-tilt-range=180 --y-tilt-range=180`.
+  Hold the right mouse button near the middle of the left edge for about
+  half a second, then release. Repeat at the opposite edge to return.
+  Test the other direction starting at the right edge in portrait.
+  Both round trips showed the overhead table in landscape and the dealer
+  in portrait. The ace and nine of clubs remained in hand throughout.
+* On an Android phone with a portrait natural orientation, use the updated
+  default options file. Hold the phone upright during a hand, turn it 90°
+  each way, returning to portrait between turns. Verify the camera,
+  upright text and touch targets. This physical test is still pending.
+  Check the log for `--auto-orientation` and `Device tilt:` transitions
+  to distinguish profile loading, tilt detection and display issues.
+* For a fixed overhead view use `--no-auto-orientation --landscape-left`.
+
+Both new tilt tests passed. The ARM integration suite passed 111/111.
+The library suite passed 61/62 with the same duplicate export as in §3.

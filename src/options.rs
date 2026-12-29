@@ -37,6 +37,7 @@ pub struct Options {
     pub fullscreen: bool,
     pub device_family: Option<DeviceFamily>,
     pub initial_orientation: DeviceOrientation,
+    pub auto_orientation: bool,
     pub scale_hack: NonZeroU32,
     pub deadzone: f32,
     pub analog_stick_tilt_controls: bool,
@@ -82,6 +83,7 @@ impl Default for Options {
             fullscreen: false,
             device_family: None,
             initial_orientation: DeviceOrientation::Portrait,
+            auto_orientation: false,
             scale_hack: NonZeroU32::new(1).unwrap(),
             analog_stick_tilt_controls: true,
             deadzone: 0.1,
@@ -140,6 +142,10 @@ impl Options {
 
         if arg == "--fullscreen" {
             self.fullscreen = true;
+        } else if arg == "--auto-orientation" {
+            self.auto_orientation = true;
+        } else if arg == "--no-auto-orientation" {
+            self.auto_orientation = false;
         } else if arg == "--upside-down" {
             self.initial_orientation = DeviceOrientation::PortraitUpsideDown;
         } else if arg == "--landscape-left" {

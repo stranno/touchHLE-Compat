@@ -22,6 +22,15 @@ View options:
         and it will automatically rotate the window, but some apps neglect to
         do this. These options may be useful in that case.
 
+    --auto-orientation / --no-auto-orientation
+        Follow stable portrait and landscape tilts while the app requests
+        UIDevice orientation notifications. Uses the device accelerometer.
+        On desktops without a sensor, hold right click to simulate a tilt
+        with --x-tilt-range=180 --y-tilt-range=180. Off by default unless
+        enabled by an app profile.
+        To keep a fixed landscape view, use --landscape-left together with
+        --no-auto-orientation.
+
     --scale-hack=...
         Set a scaling factor for the window. touchHLE will attempt to run the
         app with an increased internal resolution. This is a hack and there's

@@ -169,5 +169,7 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
         }
     }
 
-    ui_accelerometer::handle_accelerometer(env)
+    let orientation = ui_device::poll_orientation(env);
+    let acceleration = ui_accelerometer::handle_accelerometer(env);
+    orientation.into_iter().chain(acceleration).min()
 }
