@@ -1,13 +1,14 @@
 # touchHLE-Compat
 
-An unofficial research fork of [touchHLE](https://github.com/touchHLE/touchHLE), a high-level emulator for early 32-bit iOS applications. This repository documents compatibility experiments with two games: **SnowCraft** and **Paper Titans**.
+An unofficial research fork of [touchHLE](https://github.com/touchHLE/touchHLE), a high-level emulator for early 32-bit iOS applications. The `ios2-compat` branch focuses on early App Store games. The project also preserves the SnowCraft baseline and the separate Paper Titans investigation.
 
-This is not an official touchHLE release, a native port of either game, or a replacement for the upstream project. The games themselves are not distributed here.
+This is not an official touchHLE release, a native port of any game, or a replacement for the upstream project. The games themselves are not distributed here.
 
 ## Project status
 
 | Investigation | Status |
 | --- | --- |
+| [Bomberman Touch 1.0](dev-docs/bomberman-touch.md) | Reached Jungle Area, tested movement and bombs, and reloaded a save after restarting. See the linked investigation for both crashes and test coverage. |
 | SnowCraft | Gameplay, graphics, audio and input tested on Windows and Android during the investigation. The `snowcraft` branch freezes the v0.1.9 compatibility baseline with tracing disabled by default. |
 | Paper Titans | Experimental startup work on `legacy-compat-diag`. ARMv7/iOS 6 initialization progressed to the application delegate, but the game is not playable. Significant framework and OpenGL ES 2.0 support is still missing. |
 | Ahead-of-time translation | A separate [touchHLE-AOT](https://github.com/stranno/touchHLE-AOT) experiment with synthetic benchmarks; not included in this stable branch. |
