@@ -387,7 +387,9 @@ const TEX_PARAMS: ParamTable = ParamTable(&[
 const UNSUPPORTED_TEX_PARAMS: ParamTable =
     ParamTable(&[(gl21::TEXTURE_MAX_LEVEL, ParamType::Float, 1)]);
 
+#[derive(Default)]
 pub struct GLES1OnGL2State {
+    invalid_enum: bool,
     pointer_is_fixed_point: [bool; ARRAYS.len()],
     fixed_point_texture_units: HashSet<GLenum>,
     fixed_point_translation_buffers: [Vec<GLfloat>; ARRAYS.len()],
@@ -406,11 +408,7 @@ impl GLESContext for GLES1OnGL2Context {
     fn new(window: &mut Window) -> Result<Self, String> {
         Ok(Self {
             gl_ctx: window.create_gl_context(GLVersion::GL21Compat)?,
-            state: GLES1OnGL2State {
-                pointer_is_fixed_point: [false; ARRAYS.len()],
-                fixed_point_texture_units: HashSet::new(),
-                fixed_point_translation_buffers: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
-            },
+            state: GLES1OnGL2State::default(),
             is_loaded: false,
         })
     }
@@ -462,6 +460,16 @@ pub struct GLES1OnGL2<'a> {
 }
 
 impl GLES1OnGL2<'_> {
+    // Desktop GL accepts targets such as GL_TEXTURE_RECTANGLE (0x84f5)
+    // that are invalid in ES 1.1. Reject them before changing host state.
+    fn valid_texture_target(&mut self, target: GLenum) -> bool {
+        if target == gl21::TEXTURE_2D {
+            return true;
+        }
+        self.state.invalid_enum = true;
+        false
+    }
+
     /// If any arrays with fixed-point data are in use at the time of a draw
     /// call, this function will convert the data to floating-point and
     /// replace the pointers. [Self::restore_fixed_point_arrays] can be called
@@ -681,6 +689,9 @@ impl GLES for GLES1OnGL2<'_> {
     }
     // Generic state manipulation
     unsafe fn GetError(&mut self) -> GLenum {
+        if std::mem::take(&mut self.state.invalid_enum) {
+            return gl21::INVALID_ENUM;
+        }
         gl21::GetError()
     }
     unsafe fn Enable(&mut self, cap: GLenum) {
@@ -1508,7 +1519,9 @@ impl GLES for GLES1OnGL2<'_> {
         gl21::IsTexture(texture)
     }
     unsafe fn BindTexture(&mut self, target: GLenum, texture: GLuint) {
-        assert!(target == gl21::TEXTURE_2D);
+        if !self.valid_texture_target(target) {
+            return;
+        }
         gl21::BindTexture(target, texture)
     }
     unsafe fn TexParameteri(&mut self, target: GLenum, pname: GLenum, param: GLint) {
@@ -1569,7 +1582,9 @@ impl GLES for GLES1OnGL2<'_> {
         type_: GLenum,
         pixels: *const GLvoid,
     ) {
-        assert!(target == gl21::TEXTURE_2D);
+        if !self.valid_texture_target(target) {
+            return;
+        }
         assert!(level >= 0);
         assert!(
             internalformat as GLenum == gl21::ALPHA
@@ -2150,5 +2165,38 @@ impl GLES for GLES1OnGL2<'_> {
     }
     unsafe fn UnmapBufferOES(&mut self, target: GLenum) -> GLboolean {
         gl21::UnmapBuffer(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangle_texture_calls_report_invalid_enum_without_host_gl() {
+        const RECTANGLE: GLenum = 0x84f5;
+        let mut state = GLES1OnGL2State::default();
+        let mut gl = GLES1OnGL2 { state: &mut state };
+        // Pole Position Remix initializes a music track with these two calls.
+        // Neither should reach desktop GL, where rectangle textures are legal.
+        unsafe {
+            gl.BindTexture(RECTANGLE, 1);
+            assert_eq!(gl.GetError(), gl21::INVALID_ENUM);
+            assert!(!gl.state.invalid_enum);
+            gl.TexImage2D(
+                RECTANGLE,
+                0,
+                gl21::RGB as GLint,
+                128,
+                128,
+                0,
+                gl21::RGB,
+                gl21::UNSIGNED_SHORT_5_6_5,
+                std::ptr::null(),
+            );
+            assert_eq!(gl.GetError(), gl21::INVALID_ENUM);
+        }
+        assert!(gl.valid_texture_target(gl21::TEXTURE_2D));
+        assert!(!gl.state.invalid_enum);
     }
 }
