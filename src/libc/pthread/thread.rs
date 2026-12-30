@@ -67,6 +67,7 @@ pub type pthread_t = MutPtr<OpaqueThread>;
 struct ThreadHostObject {
     thread_id: ThreadId,
     joined_by: Option<ThreadId>,
+    cancel_state: i32,
     attr: pthread_attr_t,
 }
 
@@ -218,6 +219,7 @@ pub fn pthread_create(
         ThreadHostObject {
             thread_id,
             joined_by: None,
+            cancel_state: PTHREAD_CANCEL_ENABLE,
             attr,
         },
     );
@@ -255,6 +257,7 @@ pub fn pthread_self(env: &mut Environment) -> pthread_t {
             ThreadHostObject {
                 thread_id: 0,
                 joined_by: None,
+                cancel_state: PTHREAD_CANCEL_ENABLE,
                 attr: DEFAULT_ATTR,
             },
         );
@@ -335,6 +338,24 @@ fn pthread_detach(env: &mut Environment, thread: pthread_t) -> i32 {
     }
 
     log!("TODO: pthread_detach({:?})", thread);
+    0
+}
+
+// Darwin's values differ from Linux. This tracks the guest setting only.
+// Delivery of cancellation requests would also require pthread_cancel.
+const PTHREAD_CANCEL_ENABLE: i32 = 1;
+const PTHREAD_CANCEL_DISABLE: i32 = 0;
+
+fn pthread_setcancelstate(env: &mut Environment, state: i32, oldstate: MutPtr<i32>) -> i32 {
+    if !matches!(state, PTHREAD_CANCEL_ENABLE | PTHREAD_CANCEL_DISABLE) {
+        return EINVAL;
+    }
+    let thread = pthread_self(env);
+    let this = State::get(env).threads.get_mut(&thread).unwrap();
+    let previous = std::mem::replace(&mut this.cancel_state, state);
+    if !oldstate.is_null() {
+        env.mem.write(oldstate, previous);
+    }
     0
 }
 
@@ -424,6 +445,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(pthread_self()),
     export_c_func!(pthread_join(_, _)),
     export_c_func!(pthread_detach(_)),
+    export_c_func!(pthread_setcancelstate(_, _)),
     export_c_func!(pthread_setcanceltype(_, _)),
     export_c_func!(pthread_testcancel()),
     export_c_func!(pthread_mach_thread_np(_)),

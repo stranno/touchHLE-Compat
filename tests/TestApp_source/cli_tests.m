@@ -5927,6 +5927,31 @@ int test_NSInvocation_pointer() {
 }
 @end
 
+static void *check_cancel_state(void *result) {
+  int previous = -1;
+  int rc = pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &previous);
+  *(int *)result = rc == 0 && previous == PTHREAD_CANCEL_ENABLE;
+  return NULL;
+}
+
+int test_pthread_setcancelstate() {
+  int saved = -1;
+  if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &saved) ||
+      saved != PTHREAD_CANCEL_ENABLE)
+    return -1;
+  int old = -1;
+  if (pthread_setcancelstate(42, &old) != EINVAL || old != -1)
+    return -2;
+  pthread_t worker;
+  int independent = 0;
+  if (pthread_create(&worker, NULL, check_cancel_state, &independent) ||
+      pthread_join(worker, NULL) || !independent)
+    return -3;
+  if (pthread_setcancelstate(saved, &old) || old != PTHREAD_CANCEL_DISABLE)
+    return -4;
+  return pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+}
+
 // AudioServices must tolerate a missing window and vibration hardware.
 extern void AudioServicesPlaySystemSound(uint32_t soundID);
 int test_system_vibration() {
@@ -6845,6 +6870,7 @@ struct {
     FUNC_DEF(test_strftime),
     FUNC_DEF(test_wcsftime),
     FUNC_DEF(test_RespondsToSelector),
+    FUNC_DEF(test_pthread_setcancelstate),
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
