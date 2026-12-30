@@ -65,6 +65,7 @@ pub struct Options {
     pub legacy_2d_audio: bool,
     pub trism_menu_sound: bool,
     pub native_movies: bool,
+    pub legacy_movie_late_stop: bool,
     pub legacy_movie_stop_notify: bool,
     pub movie_rotation: u16,
     pub fps_limit: Option<f64>,
@@ -111,6 +112,7 @@ impl Default for Options {
             legacy_2d_audio: false,
             trism_menu_sound: false,
             native_movies: true,
+            legacy_movie_late_stop: false,
             legacy_movie_stop_notify: false,
             movie_rotation: 0,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
@@ -297,6 +299,10 @@ impl Options {
             self.native_movies = true;
         } else if arg == "--no-native-movies" {
             self.native_movies = false;
+        } else if arg == "--legacy-movie-late-stop" {
+            self.legacy_movie_late_stop = true;
+        } else if arg == "--no-legacy-movie-late-stop" {
+            self.legacy_movie_late_stop = false;
         } else if arg == "--legacy-movie-stop-notify" {
             self.legacy_movie_stop_notify = true;
         } else if arg == "--no-legacy-movie-stop-notify" {

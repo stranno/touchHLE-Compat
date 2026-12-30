@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct State {
     active: Option<ActivePlayback>,
+    // Optional ownership of one finished controller, never its native decoder.
+    awaiting_stop: Option<id>,
     // Each queue entry owns a retain, even if the app immediately releases
     // the controller. Notifications are delivered only from the main run loop.
     pending_notifications: VecDeque<PendingNotification>,
@@ -47,6 +49,10 @@ struct PendingNotification {
 impl State {
     fn get(env: &mut Environment) -> &mut Self {
         &mut env.framework_state.media_player.movie_player
+    }
+
+    fn take_late_stop(&mut self, player: id) -> Option<id> {
+        self.awaiting_stop.take_if(|pending| *pending == player)
     }
 }
 
@@ -195,6 +201,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     cancel_active(env);
 
     retain(env, this); // Owned by ActivePlayback until stopped/completed.
+    // Take the new retain first in case the same controller is replayed.
+    if let Some(previous) = State::get(env).awaiting_stop.take() {
+        release(env, previous);
+    }
     let url = env.objc.borrow::<MPMoviePlayerControllerHostObject>(this).content_url;
     let backend = match start_movie(env, url) {
         Ok(()) => Backend::Native {
@@ -220,6 +230,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())stop {
+    // A late stop only consumes the compatibility retain. The completion
+    // notification has already been queued, even if stop is re-entrant.
+    if let Some(player) = State::get(env).take_late_stop(this) {
+        release(env, player);
+        return;
+    }
     // Stopping a different/finished controller must not stop a replacement.
     if State::get(env).active.as_ref().is_some_and(|a| a.player == this) {
         if env.options.legacy_movie_stop_notify {
@@ -336,7 +352,15 @@ fn finish_active(env: &mut Environment, reason: NSInteger) {
             log!("Native movie finished: reason={reason}");
         }
         enqueue_notification(env, MPMoviePlayerPlaybackDidFinishNotification, active.player, Some(reason));
-        release(env, active.player);
+        if env.options.legacy_movie_late_stop {
+            // Crash Nitro Kart 3D releases the player in myMovieFinishedCallback:
+            // but still uses the same pointer in stopMovie. Transfer the active
+            // retain before observers run. The queue keeps its own retain.
+            debug_assert!(State::get(env).awaiting_stop.is_none());
+            State::get(env).awaiting_stop = Some(active.player);
+        } else {
+            release(env, active.player);
+        }
     }
 }
 
@@ -387,5 +411,45 @@ pub(super) fn handle_players(env: &mut Environment) {
             let _: () = msg![env; center postNotificationName:name object:player];
         }
         release(env, notif.player);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::{get_options_from_file, Options};
+
+    #[test]
+    fn only_a_matching_stop_consumes_the_finished_player_once() {
+        let player = id::from_bits(1);
+        let mut state = State {
+            awaiting_stop: Some(player),
+            ..Default::default()
+        };
+        assert_eq!(state.take_late_stop(id::from_bits(2)), None);
+        assert_eq!(state.take_late_stop(player), Some(player));
+        assert_eq!(state.take_late_stop(player), None);
+        assert!(state.pending_notifications.is_empty());
+    }
+
+    #[test]
+    fn crash_late_stop_is_independent_of_ea_completion_notifications() {
+        let profiles = include_bytes!("../../../touchHLE_default_options.txt");
+        for (app, late, notify) in [
+            ("com.vgmobile.cnk2", true, false),
+            ("com.ea.scrabble", false, true),
+            ("com.ea.sudoku", false, true),
+        ] {
+            let mut options = Options::default();
+            assert!(!options.legacy_movie_late_stop);
+            let args = get_options_from_file(&profiles[..], app).unwrap().unwrap();
+            for arg in args.split_whitespace() {
+                assert!(options.parse_argument(arg).unwrap());
+            }
+            assert_eq!(options.legacy_movie_late_stop, late);
+            assert_eq!(options.legacy_movie_stop_notify, notify);
+            assert!(options.parse_argument("--no-legacy-movie-late-stop").unwrap());
+            assert!(!options.legacy_movie_late_stop);
+        }
     }
 }

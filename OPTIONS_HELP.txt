@@ -365,6 +365,10 @@ Movie playback (Windows / Android):
     --legacy-movie-stop-notify / --no-legacy-movie-stop-notify
         Queue the legacy playback-finished notification on an explicit
         stop of an active movie. Off by default.
+    --legacy-movie-late-stop / --no-legacy-movie-late-stop
+        Keep the last finished controller alive until a matching stop or
+        the next play. For apps that release the player in their finish
+        callback and then send stop. Off by default.
     --movie-rotation=<0|90|180|270>
         Clockwise display correction for local MP4/MOV-family videos with
         an identity track matrix (default: 0). Only the temporary copy is

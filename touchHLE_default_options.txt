@@ -38,7 +38,8 @@ smblite: --landscape-left --y-tilt-offset=24 --button-to-touch=B,470,160 --butto
 
 # Crash Bandicoot Nitro Kart 3D
 # A = jump/drift, B = brake, Start = pause, X/Y = use item
-com.vgmobile.cnk2: --landscape-left --button-to-touch=A,240,160 --button-to-touch=B,240,310 --button-to-touch=Start,10,310 --button-to-touch=Y,470,310 --button-to-touch=X,446,30
+# The finish callback releases the player before the game sends stop.
+com.vgmobile.cnk2: --landscape-left --legacy-movie-late-stop --button-to-touch=A,240,160 --button-to-touch=B,240,310 --button-to-touch=Start,10,310 --button-to-touch=Y,470,310 --button-to-touch=X,446,30
 
 # Mystery Mania
 com.ea.mysterymania.inc: --landscape-left
