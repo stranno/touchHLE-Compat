@@ -13,9 +13,9 @@ use std::io::Cursor;
 use symphonia::core::audio::AudioSpec;
 use symphonia::core::codecs::audio::well_known::{
     CODEC_ID_AAC, CODEC_ID_ADPCM_IMA_QT, CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ALAC, CODEC_ID_MP3,
-    CODEC_ID_PCM_S16LE,
+    CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S8,
 };
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
 
 /// PCM data decoded from an miscellaneous format file.
 pub struct SymphoniaDecodedToPcm {
@@ -29,7 +29,17 @@ pub struct SymphoniaDecodedToPcm {
 }
 
 pub fn decode_symphonia_to_pcm(file: Cursor<Vec<u8>>) -> Result<SymphoniaDecodedToPcm, ()> {
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    // AIFF effects in Pole Position Remix have malformed MARK/COMT chunks
+    // after a complete SSND chunk. We only need PCM, so use the streaming
+    // reader for AIFF to stop metadata scanning at the sound data.
+    let bytes = file.get_ref();
+    let source: Box<dyn MediaSource> =
+        if bytes.starts_with(b"FORM") && bytes.get(8..12) == Some(b"AIFF") {
+            Box::new(ReadOnlySource::new(file))
+        } else {
+            Box::new(file)
+        };
+    let mss = MediaSourceStream::new(source, Default::default());
 
     // If this failed, the container format is not supported.
     let mut probed = symphonia::default::get_probe()
@@ -53,6 +63,7 @@ pub fn decode_symphonia_to_pcm(file: Cursor<Vec<u8>>) -> Result<SymphoniaDecoded
                         || audio_codec_params.codec == CODEC_ID_ALAC
                         || audio_codec_params.codec == CODEC_ID_MP3
                         || audio_codec_params.codec == CODEC_ID_PCM_S16LE
+                        || audio_codec_params.codec == CODEC_ID_PCM_S8
                 } else {
                     false
                 }
@@ -118,4 +129,20 @@ pub fn decode_symphonia_to_pcm(file: Cursor<Vec<u8>>) -> Result<SymphoniaDecoded
         sample_rate: audio_spec.rate(),
         channels: audio_spec.channels().count().try_into().unwrap(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_8_bit_aiff_decodes_to_mono_pcm() {
+        // Four synthetic samples at 8 kHz, with the rate in extended precision.
+        // A trailing MARK chunk claims more markers than it contains.
+        let aiff = b"FORM\0\0\0<AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x04\0\x08\x40\x0b\xfa\0\0\0\0\0\0\0\
+                     SSND\0\0\0\x0c\0\0\0\0\0\0\0\0\x80\xff\0\x7fMARK\0\0\0\x02\x06\0";
+        let pcm = decode_symphonia_to_pcm(Cursor::new(aiff.to_vec())).unwrap();
+        assert_eq!((pcm.sample_rate, pcm.channels), (8000, 1));
+        assert_eq!(pcm.bytes, [0, 128, 0, 255, 0, 0, 0, 127]);
+    }
 }
