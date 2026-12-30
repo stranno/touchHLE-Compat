@@ -55,8 +55,44 @@ option off. The video, timing, controls and IPA are unchanged.
   controller and separate app options for Crash, Scrabble and Sudoku.
   The ARM integration app passed 111/111. The Rust suite passed 66/67
   with the existing duplicate `__Block_object_dispose` export failure.
-* [Windows x64 and Android ARM64 builds](https://github.com/stranno/touchHLE-Compat/actions/runs/52761799428)
-  need on-device verification. Use the updated default options, decline
-  any resume prompt, and let the intro end without touching the screen.
-  Check that the main menu accepts input. If skipping is available, try
-  it on a second launch. Full races and progression were not assessed.
+* In [build 323b09c8](https://github.com/stranno/touchHLE-Compat/actions/runs/52761799428)
+  the tester confirmed normal playback on Windows. Android played audio
+  over a black screen. Skip opened the menu.
+
+## Android video workaround
+
+The intro has a 480 × 320 MPEG-4 Visual Simple Profile track (`mp4v`,
+25 fps) and stereo AAC-LC audio at 44.1 kHz. The symptom isolates the
+problem to video decoding or presentation. It does not establish which
+part of the device's MediaPlayer or TextureView path failed.
+
+[Android build df64543d](https://github.com/stranno/touchHLE-Compat/actions/runs/52791674543)
+uses JCodec 0.2.5 to decode this one clip on a worker thread. An
+ImageView presents the frames on the UI thread, using MediaPlayer's
+audio clock. MediaPlayer still controls pause, resume, Skip and normal
+completion through the existing overlay. The worker decodes reference
+pictures even when late frames are dropped from display. Closing the
+overlay stops the worker and invalidates pending frame callbacks.
+
+The code checks the length and SHA-256 digest of the local MP4 before
+selecting this decoder. Repacked games with identical video bytes match.
+Other encodes, rotated copies and all unrelated movies keep native playback.
+The APK includes the JCodec license. No movie files are bundled or changed.
+
+### Checks and remaining verification
+
+* The standalone Java decoder produced 447 frames with timestamps from
+  0 through 17,840 ms at 40 ms intervals. Comparing RGB output against
+  FFmpeg across all frames gave a mean absolute difference of 0.73 per
+  channel on a 0–255 scale. A different file of identical size was excluded.
+* To repeat the optional JVM check, compile
+  `android/app/src/main/java/org/touchhle/android/LegacyMp4v.java` and
+  `tests/android/LegacyMp4vCheck.java` with JCodec 0.2.5 on the classpath.
+  Run `org.touchhle.android.LegacyMp4vCheck` with the original local
+  `cbnkintroconv.mp4` path as the only argument.
+* A local simulation with a mock UI and clock checked pause, resume and
+  shutdown. Actual Android rendering, performance and sync still need a
+  phone test. Decline any resume prompt, let the intro run to the menu,
+  then test Skip on a second launch. Logcat tag `touchHLE` should report
+  `Using software MPEG-4 Visual video with MediaPlayer audio` for this clip.
+  Full races and progression were not assessed.
