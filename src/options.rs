@@ -67,6 +67,8 @@ pub struct Options {
     pub trism_menu_sound: bool,
     pub vibration: bool,
     pub thps2_rumble: bool,
+    pub thps2_rumble_scale: f32,
+    pub thps2_rumble_intensity: f32,
     pub native_movies: bool,
     pub legacy_movie_late_stop: bool,
     pub legacy_movie_stop_notify: bool,
@@ -119,6 +121,8 @@ impl Default for Options {
             trism_menu_sound: false,
             vibration: true,
             thps2_rumble: false,
+            thps2_rumble_scale: 1.0,
+            thps2_rumble_intensity: 1.0,
             native_movies: true,
             legacy_movie_late_stop: false,
             legacy_movie_stop_notify: false,
@@ -142,6 +146,12 @@ impl Options {
     /// if the option was valid and has been applied, or `Ok(false)` if the
     /// option was not recognized.
     pub fn parse_argument(&mut self, arg: &str) -> Result<bool, String> {
+        fn rumble_multiplier(value: &str) -> Result<f32, String> {
+            value.parse::<f32>().ok()
+                .filter(|v| (0.1..=4.0).contains(v))
+                .ok_or_else(|| format!("Expected a rumble multiplier from 0.1 to 4.0, got {value}"))
+        }
+
         fn parse_degrees(arg: &str, name: &str) -> Result<f32, String> {
             let arg: f32 = arg
                 .parse()
@@ -311,6 +321,10 @@ impl Options {
             self.trism_menu_sound = false;
         } else if arg == "--thps2-rumble" {
             self.thps2_rumble = true;
+        } else if let Some(value) = arg.strip_prefix("--thps2-rumble-scale=") {
+            self.thps2_rumble_scale = rumble_multiplier(value)?;
+        } else if let Some(value) = arg.strip_prefix("--thps2-rumble-intensity=") {
+            self.thps2_rumble_intensity = rumble_multiplier(value)?;
         } else if arg == "--vibration" {
             self.vibration = true;
         } else if arg == "--no-vibration" {

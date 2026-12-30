@@ -370,8 +370,15 @@ Vibration:
 
     --thps2-rumble
         Enable optional game-driven rumble in Tony Hawk's Pro Skater 2
-        (iOS 1.02, supported ARMv6 executable only). Off by default.
+        (iOS 1.02 and 1.2.1, supported ARMv6 executables only). Off by default.
         --no-vibration also disables these effects.
+
+    --thps2-rumble-scale=N
+        Multiply pulse duration (0.1 to 4.0, default 1.0, capped at 500 ms).
+    --thps2-rumble-intensity=N
+        Multiply motor strength (0.1 to 4.0, default 1.0, capped at full
+        power). Requires amplitude control on Android. Both settings
+        require --thps2-rumble. Try scale 3 and intensity 1.5.
 
 Movie playback (Windows / Android):
     --no-native-movies
