@@ -1,8 +1,8 @@
 # Space Monkey (Glu, 2008)
 
 Tested with version 1.0, bundle ID `com.glu.spacemonkey1`. The tester confirmed
-playable builds on Windows and Android at 46267b8a. Physical vibration
-requires a separate check on the newer build.
+playable builds on Windows and Android at 46267b8a. The tester also confirmed
+physical Android vibration on [build a9efefca](https://github.com/stranno/touchHLE-Compat/actions/runs/52803274993).
 
 ## Movie orientation
 
@@ -63,6 +63,15 @@ SHA-256 values for each compressed stream before and after the edit.
   completed several Android levels with working graphics and audio.
   Vibration was enabled in the game but the emulator only logged a TODO.
 
+## Resuming a session
+
+The tester confirmed that Space Monkey resumes play after relaunch, as
+[Pole Position Remix](pole-position-remix.md) does. In the Linux tutorial
+test, the game restored the score and tutorial step. Its sandbox contained
+`Documents/savegame.dat` (532 bytes in this sample) and `Documents/prefs.dat`
+(20 bytes). The game manages this save through its own files. Reproducing
+the resume behavior requires no emulator-wide memory snapshot.
+
 ## System vibration
 
 The ARM executable calls AudioServicesPlaySystemSound with 0xFFF from
@@ -84,5 +93,5 @@ suppress feedback. If the line is absent, check the build and in-game event.
 The updated ARM test app passed 114/114 headless and in windowed Linux
 tests. A temporary SDL virtual controller recorded 32768 on each motor
 with vibration enabled and no rumble callback with --no-vibration. The
-test also passed with no controller attached. Physical Android and Windows
-controller feedback remain unverified.
+test also passed with no controller attached. A physical Windows controller
+check is still pending.
