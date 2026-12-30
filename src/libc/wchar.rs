@@ -220,7 +220,36 @@ fn wcsftime(
     res
 }
 
+/// Like mbstowcs, use the stateless, single-byte C locale. A sizing call
+/// ignores the output limit and leaves the caller's source pointer alone.
+fn mbsrtowcs(
+    env: &mut Environment,
+    dst: MutPtr<wchar_t>,
+    src: MutPtr<ConstPtr<u8>>,
+    len: GuestUSize,
+    _state: MutPtr<u8>,
+) -> GuestUSize {
+    let input = env.mem.read(src);
+    let mut count = 0;
+    while dst.is_null() || count < len {
+        let byte = env.mem.read(input + count);
+        if !dst.is_null() {
+            env.mem.write(dst + count, wchar_t::from(byte));
+        }
+        if byte == 0 {
+            if !dst.is_null() {
+                env.mem.write(src, Ptr::null());
+            }
+            return count;
+        }
+        count += 1;
+    }
+    env.mem.write(src, input + count);
+    count
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(mbsrtowcs(_, _, _, _)),
     export_c_func!(btowc(_)),
     export_c_func!(wctob(_)),
     // Functions shared with string.rs

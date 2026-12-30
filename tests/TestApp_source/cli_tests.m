@@ -3155,6 +3155,23 @@ int test_strcspn() {
   return 0;
 }
 
+int test_mbsrtowcs() {
+  const char *start = "Play";
+  const char *src = start;
+  wchar_t out[5] = {0, 0, 0, 0, 42};
+  if (mbsrtowcs(NULL, &src, 0, NULL) != 4 || src != start)
+    return -1;
+  if (mbsrtowcs(out, &src, 0, NULL) != 0 || src != start)
+    return -2;
+  if (mbsrtowcs(out, &src, 2, NULL) != 2 || src != start + 2)
+    return -3;
+  if (mbsrtowcs(out + 2, &src, 2, NULL) != 2 || src != start + 4 || out[4] != 42)
+    return -4;
+  if (mbsrtowcs(out + 4, &src, 1, NULL) != 0 || src || out[4] != 0)
+    return -5;
+  return wcscmp(out, L"Play");
+}
+
 int test_mbstowcs() {
   wchar_t wbuffer[64];
   char buffer[64];
@@ -6764,6 +6781,7 @@ struct {
     FUNC_DEF(test_fscanf_new),
     FUNC_DEF(test_CFStringFind),
     FUNC_DEF(test_strcspn),
+    FUNC_DEF(test_mbsrtowcs),
     FUNC_DEF(test_mbstowcs),
     FUNC_DEF(test_CFMutableString),
     FUNC_DEF(test_fwrite),
