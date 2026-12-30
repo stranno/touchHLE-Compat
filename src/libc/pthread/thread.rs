@@ -68,6 +68,7 @@ struct ThreadHostObject {
     thread_id: ThreadId,
     joined_by: Option<ThreadId>,
     cancel_state: i32,
+    cancel_type: i32,
     attr: pthread_attr_t,
 }
 
@@ -220,6 +221,7 @@ pub fn pthread_create(
             thread_id,
             joined_by: None,
             cancel_state: PTHREAD_CANCEL_ENABLE,
+            cancel_type: PTHREAD_CANCEL_DEFERRED,
             attr,
         },
     );
@@ -258,6 +260,7 @@ pub fn pthread_self(env: &mut Environment) -> pthread_t {
                 thread_id: 0,
                 joined_by: None,
                 cancel_state: PTHREAD_CANCEL_ENABLE,
+                cancel_type: PTHREAD_CANCEL_DEFERRED,
                 attr: DEFAULT_ATTR,
             },
         );
@@ -359,8 +362,19 @@ fn pthread_setcancelstate(env: &mut Environment, state: i32, oldstate: MutPtr<i3
     0
 }
 
-fn pthread_setcanceltype(_env: &mut Environment, type_: i32, oldtype: MutPtr<i32>) -> i32 {
-    log!("TODO: pthread_setcanceltype({}, {:?})", type_, oldtype);
+const PTHREAD_CANCEL_DEFERRED: i32 = 2;
+const PTHREAD_CANCEL_ASYNCHRONOUS: i32 = 0;
+
+fn pthread_setcanceltype(env: &mut Environment, type_: i32, oldtype: MutPtr<i32>) -> i32 {
+    if !matches!(type_, PTHREAD_CANCEL_DEFERRED | PTHREAD_CANCEL_ASYNCHRONOUS) {
+        return EINVAL;
+    }
+    let thread = pthread_self(env);
+    let this = State::get(env).threads.get_mut(&thread).unwrap();
+    let previous = std::mem::replace(&mut this.cancel_type, type_);
+    if !oldtype.is_null() {
+        env.mem.write(oldtype, previous);
+    }
     0
 }
 fn pthread_testcancel(_env: &mut Environment) {

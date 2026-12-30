@@ -5930,7 +5930,10 @@ int test_NSInvocation_pointer() {
 static void *check_cancel_state(void *result) {
   int previous = -1;
   int rc = pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &previous);
-  *(int *)result = rc == 0 && previous == PTHREAD_CANCEL_ENABLE;
+  int type = -1;
+  *(int *)result = rc == 0 && previous == PTHREAD_CANCEL_ENABLE &&
+                   !pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &type) &&
+                   type == PTHREAD_CANCEL_DEFERRED;
   return NULL;
 }
 
@@ -5944,12 +5947,20 @@ int test_pthread_setcancelstate() {
     return -2;
   pthread_t worker;
   int independent = 0;
+  if (pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL))
+    return -5;
   if (pthread_create(&worker, NULL, check_cancel_state, &independent) ||
       pthread_join(worker, NULL) || !independent)
     return -3;
   if (pthread_setcancelstate(saved, &old) || old != PTHREAD_CANCEL_DISABLE)
     return -4;
-  return pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+  if (pthread_setcanceltype(42, NULL) != EINVAL ||
+      pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, &old) ||
+      old != PTHREAD_CANCEL_ASYNCHRONOUS)
+    return -6;
+  return pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL) ||
+         pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL) ||
+         pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
 }
 
 // AudioServices must tolerate a missing window and vibration hardware.
