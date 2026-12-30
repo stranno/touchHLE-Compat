@@ -139,6 +139,9 @@ impl GLES for GLES1Native<'_> {
     unsafe fn GetBooleanv(&mut self, pname: GLenum, params: *mut GLboolean) {
         gles11::GetBooleanv(pname, params)
     }
+    unsafe fn GetFixedv(&mut self, pname: GLenum, params: *mut GLfixed) {
+        gles11::GetFixedv(pname, params)
+    }
     unsafe fn GetFloatv(&mut self, pname: GLenum, params: *mut GLfloat) {
         gles11::GetFloatv(pname, params)
     }

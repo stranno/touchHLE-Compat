@@ -459,6 +459,11 @@ pub struct GLES1OnGL2<'a> {
     state: &'a mut GLES1OnGL2State,
 }
 
+fn float_to_fixed(value: GLfloat) -> GLfixed {
+    // ES uses signed 16.16. Rust saturates the cast at the integer limits.
+    (value * 65536.0).round() as GLfixed
+}
+
 impl GLES1OnGL2<'_> {
     // Desktop GL accepts targets such as GL_TEXTURE_RECTANGLE (0x84f5)
     // that are invalid in ES 1.1. Reject them before changing host state.
@@ -777,7 +782,22 @@ impl GLES for GLES1OnGL2<'_> {
             _ => unimplemented!("TODO: type conversion for {:?}", type_),
         }
     }
-    // TODO: GetFixedv
+    unsafe fn GetFixedv(&mut self, pname: GLenum, params: *mut GLfixed) {
+        let (kind, count) = GET_PARAMS.get_type_info(pname);
+        match kind {
+            ParamType::Float | ParamType::FloatSpecial | ParamType::Boolean => {
+                let mut values = [0.0; 16];
+                let values = &mut values[..usize::from(count)];
+                gl21::GetFloatv(pname, values.as_mut_ptr());
+                for (i, &value) in values.iter().enumerate() {
+                    params.add(i).write_unaligned(float_to_fixed(value));
+                }
+            }
+            // Integer state, including enumerants, retains its numeric value.
+            ParamType::Int => gl21::GetIntegerv(pname, params),
+            _ => unreachable!(),
+        }
+    }
     unsafe fn GetFloatv(&mut self, pname: GLenum, params: *mut GLfloat) {
         let (type_, _count) = GET_PARAMS.get_type_info(pname);
         match type_ {
@@ -2171,6 +2191,21 @@ impl GLES for GLES1OnGL2<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_matrix_values_preserve_sign_and_scale() {
+        for name in [
+            gl21::PROJECTION_MATRIX,
+            gl21::MODELVIEW_MATRIX,
+            gl21::TEXTURE_MATRIX,
+        ] {
+            assert_eq!(GET_PARAMS.get_type_info(name), (ParamType::Float, 16));
+        }
+        assert_eq!(float_to_fixed(-1.0), -65536);
+        assert_eq!(float_to_fixed(0.5), 32768);
+        assert_eq!(float_to_fixed(1.0), 65536);
+        assert_eq!(float_to_fixed(32768.0), GLfixed::MAX);
+    }
 
     #[test]
     fn rectangle_texture_calls_report_invalid_enum_without_host_gl() {
