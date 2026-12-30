@@ -80,6 +80,32 @@ enum FsNode {
         writeable: Option<PathBuf>,
     },
 }
+
+// Windows forbids colons in ordinary filenames (and interprets them as
+// stream separators). Use one portable spelling across sandbox hosts so
+// saves can be moved between them. Only transform individual components.
+const SANDBOX_ESCAPE: &str = "~thle~";
+
+fn sandbox_host_name(name: &str) -> String {
+    if name.contains(':') || name.starts_with(SANDBOX_ESCAPE) {
+        let escaped = name.replace('%', "%25").replace(':', "%3A");
+        format!("{SANDBOX_ESCAPE}{escaped}")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn sandbox_guest_name(name: String) -> String {
+    if let Some(encoded) = name.strip_prefix(SANDBOX_ESCAPE) {
+        // Decode only our two escapes, never arbitrary bytes or separators.
+        let decoded = encoded.replace("%3A", ":").replace("%25", "%");
+        if sandbox_host_name(&decoded) == name {
+            return decoded;
+        }
+    }
+    name
+}
+
 impl FsNode {
     fn from_host_dir(host_path: &Path, writeable: bool) -> Self {
         let mut children = HashMap::new();
@@ -88,6 +114,11 @@ impl FsNode {
             let kind = entry.file_type().unwrap();
             let host_path = entry.path();
             let name = entry.file_name().into_string().unwrap();
+            let name = if writeable {
+                sandbox_guest_name(name)
+            } else {
+                name
+            };
 
             // There is no support for symlinks within the virtual filesystem,
             // but symlinks aren't uncommon in app bundles, so we treat a
@@ -1234,18 +1265,16 @@ impl Fs {
             }
         }
 
-        let host_path = dir_host_path.join(&new_filename);
+        let host_path = dir_host_path.join(sandbox_host_name(&new_filename));
 
-        let file = handle_open_err(
-            File::options()
-                .read(read)
-                .write(write)
-                .append(append)
-                .create(create)
-                .truncate(truncate)
-                .open(&host_path),
-            &host_path,
-        );
+        let file = File::options()
+            .read(read)
+            .write(write)
+            .append(append)
+            .create(create)
+            .truncate(truncate)
+            .open(&host_path)
+            .map_err(FsError::IoError)?;
         log_dbg!(
             "Created file at path {:?} (host path: {:?})",
             path,
@@ -1391,9 +1420,9 @@ impl Fs {
             }
         }
 
-        let host_path = dir_host_path.join(&new_dir_name);
+        let host_path = dir_host_path.join(sandbox_host_name(&new_dir_name));
 
-        handle_open_err(std::fs::create_dir(&host_path), &host_path);
+        std::fs::create_dir(&host_path).map_err(FsError::IoError)?;
         log_dbg!(
             "Created directory at path {:?} (host path: {:?})",
             path,
@@ -1407,6 +1436,57 @@ impl Fs {
             },
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sandbox_name_tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_names_are_reversible() {
+        for name in [
+            "19:13:40", "19%3A13%3A40", "a%3A:b", "~thle~a%3Ab",
+            "x:y", "x-y", "Å:100%", "plain.sav",
+        ] {
+            let host = sandbox_host_name(name);
+            assert!(!host.contains(':'));
+            assert_eq!(sandbox_guest_name(host), name);
+        }
+        for literal in ["19%3A13", "~thle~plain", "~thle~%2F", "old:save"] {
+            assert_eq!(sandbox_guest_name(literal.to_owned()), literal);
+        }
+    }
+
+    #[test]
+    fn timestamped_save_survives_remount() {
+        let dir = std::env::temp_dir().join(format!(
+            "touchhle-save-{}-{}",
+            std::process::id(),
+            UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let mount = || Fs {
+            root: FsNode::dir().with_child("Documents", FsNode::from_host_dir(&dir, true)),
+            working_directory: GuestPathBuf::from("/".to_owned()),
+            home_directory: GuestPathBuf::from("/".to_owned()),
+            legacy_bundle_resource_root: None,
+        };
+        let name = "THPS2 CAREER- Tony 12-30-26 19:13:40 $0.SAV";
+        let docs = GuestPath::new("/Documents");
+        let save = docs.join(name);
+        let mut sandbox = mount();
+        sandbox.write(&save, b"first").unwrap();
+        assert_eq!(fs::read(dir.join(sandbox_host_name(name))).unwrap(), b"first");
+        let mut reopened = mount();
+        assert_eq!(reopened.enumerate(docs).unwrap().collect::<Vec<_>>(), [name]);
+        assert_eq!(reopened.read(&save).unwrap(), b"first");
+        reopened.write(&save, b"new").unwrap();
+        let renamed = GuestPath::new("/Documents/slot:2.SAV");
+        reopened.rename(save.as_ref(), renamed).unwrap();
+        assert_eq!(mount().read(renamed).unwrap(), b"new");
+        reopened.remove(renamed).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
 
