@@ -75,14 +75,20 @@ GLES1-on-GL2, mouse input and a null audio output.
    mouse button moved the control and steered the car. **Touch Wheel**
    was listed but was not tested.
 5. The final run had no audio decode or AudioFileOpenURL failures.
-   Check audible effects and music on a device with sound output.
-   Test physical tilt on Android and confirm the car steers in the
-   expected direction. This game uses accelerometer input directly.
-   Leave automatic orientation disabled.
+   The game uses accelerometer input directly. Leave automatic
+   orientation disabled.
 
-The local run covered qualifying on one circuit. A full race, Grand Prix,
-other themes and all unlocks remain unverified. The host's software
-rendering speed is not a benchmark for Windows or Android.
+## Windows and Android playtesting
+
+The tester reported normal game speed and correct engine rev sounds on
+Windows and Android. On the Android phone, tilt steering responded well
+with the default sensitivity. The tester reported no issues during
+short play sessions on either platform.
+
+Completing qualifying, racing against opponents, Grand Prix, other themes
+and unlocks remain unverified. These longer checks can wait for extended
+play or community reports. For any reported issue, record the platform,
+build, circuit, mode and steps to reproduce it.
 
 ## Regression checks
 
