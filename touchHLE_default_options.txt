@@ -262,3 +262,6 @@ com.ea.sudoku: --movie-rotation=90 --legacy-movie-stop-notify
 
 # Texas Hold'em: switch between first-person and overhead play on rotation.
 com.apple.Holdem: --auto-orientation
+
+# Space Monkey (2008): sideways Glu logo and PNGs supplied with a zero length.
+com.glu.spacemonkey1: --movie-rotation=90 --movie-rotation-file=glu.m4v --legacy-zero-length-png

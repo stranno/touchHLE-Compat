@@ -603,6 +603,12 @@ impl Mem {
         self.malloc_size_in_heap(None, ptr)
     }
 
+    /// Only match the exact base of a live allocation in the default heap.
+    pub(crate) fn allocation_bytes(&self, ptr: ConstVoidPtr) -> Option<&[u8]> {
+        let size = self.heap_allocator.as_ref()?.allocation_size(ptr.to_bits())?;
+        Some(self.bytes_at(ptr.cast(), size))
+    }
+
     /// Get size of allocation at `ptr` in `heap`.
     pub fn malloc_size_in_heap(
         &mut self,

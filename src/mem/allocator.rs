@@ -486,13 +486,15 @@ impl HeapAllocator {
 
     /// This is used for realloc
     pub fn find_allocated_size(&mut self, base: VAddr) -> GuestUSize {
-        if let Some(size) = self.external_chunks.get_size_with_base(base) {
-            return size.get();
-        }
-        let Some(size) = self.used_chunks.get_size_with_base(base) else {
-            panic!("Can't find {base:#x}, unknown allocation!");
-        };
-        size.get()
+        self.allocation_size(base)
+            .unwrap_or_else(|| panic!("Can't find {base:#x}, unknown allocation!"))
+    }
+
+    pub fn allocation_size(&self, base: VAddr) -> Option<GuestUSize> {
+        self.external_chunks
+            .get_size_with_base(base)
+            .or_else(|| self.used_chunks.get_size_with_base(base))
+            .map(|size| size.get())
     }
 
     /// Returns the size of the freed chunk so it can be zeroed if desired

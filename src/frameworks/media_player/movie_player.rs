@@ -307,7 +307,11 @@ fn start_movie(env: &mut Environment, url: id) -> Result<(), String> {
     let file = TempMovie::copy_from(&base, &extension, reader)
         .map_err(|e| format!("could not extract {path:?}: {e}"))?;
     let rotation = env.options.movie_rotation;
-    if rotation != 0 && matches!(extension.as_str(), "m4v" | "mp4" | "mov" | "3gp" | "3g2") {
+    let selected = match env.options.movie_rotation_file.as_deref() {
+        Some(name) => path.file_name() == Some(name),
+        None => true,
+    };
+    if selected && rotation != 0 && matches!(extension.as_str(), "m4v" | "mp4" | "mov" | "3gp" | "3g2") {
         match file.apply_rotation(rotation) {
             Ok(true) => {
                 log!("Native movie: applied {rotation} degree clockwise display rotation");

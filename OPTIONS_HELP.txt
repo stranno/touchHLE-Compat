@@ -373,3 +373,9 @@ Movie playback (Windows / Android):
         Clockwise display correction for local MP4/MOV-family videos with
         an identity track matrix (default: 0). Only the temporary copy is
         changed; video and audio are not re-encoded.
+    --movie-rotation-file=<filename>
+        Limit --movie-rotation to one exact filename, including its extension.
+        An empty value restores the default of matching every filename.
+    --legacy-zero-length-png / --no-legacy-zero-length-png
+        Allow UIImage to decode a PNG in an owned zero-length NSData buffer
+        within the bounds of its allocation. Off by default.

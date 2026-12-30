@@ -355,3 +355,18 @@ pub fn to_rust_slice(env: &Environment, data: id) -> &[u8] {
     env.mem
         .bytes_at(borrowed_data.bytes.cast(), borrowed_data.length)
 }
+
+/// Space Monkey sometimes passes an owned PNG with a declared length of zero.
+/// Only UIImage may use the allocation as a bound. Keep NSData itself empty.
+pub(crate) fn image_bytes(env: &Environment, data: id) -> &[u8] {
+    if env.options.legacy_zero_length_png {
+        let object = env.objc.borrow::<NSDataHostObject>(data);
+        if object.length == 0 && object.free_when_done && !object.bytes.is_null() {
+            let ptr = object.bytes.cast_const();
+            return env.mem.allocation_bytes(ptr)
+                .filter(|bytes| bytes.starts_with(&crate::image::PNG_MAGIC_NUMBER))
+                .unwrap_or_default();
+        }
+    }
+    to_rust_slice(env, data)
+}

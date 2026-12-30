@@ -131,7 +131,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithData:(id)data { // NSData*
-    let slice = ns_data::to_rust_slice(env, data);
+    let slice = ns_data::image_bytes(env, data);
     let Ok(image) = Image::from_bytes(slice) else {
         release(env, this);
         return nil;

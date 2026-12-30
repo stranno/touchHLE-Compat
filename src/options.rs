@@ -67,6 +67,8 @@ pub struct Options {
     pub native_movies: bool,
     pub legacy_movie_late_stop: bool,
     pub legacy_movie_stop_notify: bool,
+    pub legacy_zero_length_png: bool,
+    pub movie_rotation_file: Option<String>,
     pub movie_rotation: u16,
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
@@ -114,6 +116,8 @@ impl Default for Options {
             native_movies: true,
             legacy_movie_late_stop: false,
             legacy_movie_stop_notify: false,
+            legacy_zero_length_png: false,
+            movie_rotation_file: None,
             movie_rotation: 0,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
@@ -299,6 +303,10 @@ impl Options {
             self.native_movies = true;
         } else if arg == "--no-native-movies" {
             self.native_movies = false;
+        } else if arg == "--legacy-zero-length-png" {
+            self.legacy_zero_length_png = true;
+        } else if arg == "--no-legacy-zero-length-png" {
+            self.legacy_zero_length_png = false;
         } else if arg == "--legacy-movie-late-stop" {
             self.legacy_movie_late_stop = true;
         } else if arg == "--no-legacy-movie-late-stop" {
@@ -307,6 +315,8 @@ impl Options {
             self.legacy_movie_stop_notify = true;
         } else if arg == "--no-legacy-movie-stop-notify" {
             self.legacy_movie_stop_notify = false;
+        } else if let Some(name) = arg.strip_prefix("--movie-rotation-file=") {
+            self.movie_rotation_file = (!name.is_empty()).then(|| name.to_owned());
         } else if let Some(value) = arg.strip_prefix("--movie-rotation=") {
             self.movie_rotation = match value {
                 "0" => 0,
