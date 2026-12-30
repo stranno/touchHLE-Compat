@@ -60,6 +60,7 @@ pub struct Options {
     pub legacy_ui_layout: bool,
     pub legacy_bundle_resource_paths: bool,
     pub legacy_frame_pacing: bool,
+    pub isolated_fullscreen: bool,
     pub legacy_gpu_composition: bool,
     pub legacy_objc_cache: bool,
     pub legacy_2d_audio: bool,
@@ -110,6 +111,7 @@ impl Default for Options {
             legacy_ui_layout: false,
             legacy_bundle_resource_paths: false,
             legacy_frame_pacing: false,
+            isolated_fullscreen: false,
             legacy_gpu_composition: false,
             legacy_objc_cache: false,
             legacy_2d_audio: false,
@@ -283,6 +285,10 @@ impl Options {
             self.legacy_frame_pacing = true;
         } else if arg == "--no-legacy-frame-pacing" {
             self.legacy_frame_pacing = false;
+        } else if arg == "--isolated-fullscreen" {
+            self.isolated_fullscreen = true;
+        } else if arg == "--no-isolated-fullscreen" {
+            self.isolated_fullscreen = false;
         } else if arg == "--legacy-gpu-composition" {
             self.legacy_gpu_composition = true;
         } else if arg == "--no-legacy-gpu-composition" {

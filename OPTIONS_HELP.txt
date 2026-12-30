@@ -291,6 +291,11 @@ Other options:
         coalesce periodic compositor refreshes. Keeps the normal FPS limit.
         Disabled by default except in the per-app compatibility profile.
 
+    --isolated-fullscreen / --no-isolated-fullscreen
+        Present opaque fullscreen frames in a separate native GLES context
+        on Android. Requires verified renderbuffer sharing. Falls back to
+        ordinary direct presentation. Off by default except in app profiles.
+
     --legacy-gpu-composition / --no-legacy-gpu-composition
         On Android native GLES, try sharing the first guest EAGL context with
         the compositor and copying presented renderbuffers directly to GPU

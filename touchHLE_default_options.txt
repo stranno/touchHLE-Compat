@@ -265,3 +265,6 @@ com.apple.Holdem: --auto-orientation
 
 # Space Monkey (2008): sideways Glu logo and PNGs supplied with a zero length.
 com.glu.spacemonkey1: --movie-rotation=90 --movie-rotation-file=glu.m4v --legacy-zero-length-png
+
+# Bubble Bash: isolate fullscreen drawing from guest sprite state on Android.
+com.gameloft.BubbleBash: --isolated-fullscreen

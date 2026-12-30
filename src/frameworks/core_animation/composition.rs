@@ -874,6 +874,7 @@ pub(crate) fn present_shared_renderbuffer(
     renderbuffer: GLuint,
     dimensions: (u32, u32),
     producer_fence: Option<Fence>,
+    fullscreen: bool,
 ) -> bool {
     let (previous, opaque) = {
         let obj = env.objc.borrow::<CALayerHostObject>(layer);
@@ -922,6 +923,28 @@ pub(crate) fn present_shared_renderbuffer(
     let Some(frame) = frame else {
         return false;
     };
+    if fullscreen {
+        // The opaque fullscreen layer already contains the complete scene.
+        // Draw the GPU snapshot directly, without traversing the layer tree
+        // or modifying any of the game's blend, alpha or client array state.
+        let viewport = window.viewport();
+        let rotation = window.rotation_matrix();
+        let cursor = window.virtual_cursor_visible_at();
+        let mut gles = window.make_internal_gl_ctx_current();
+        unsafe {
+            gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, 0);
+            gles.BindTexture(gles11::TEXTURE_2D, frame.texture);
+            gles.Disable(gles11::BLEND);
+            gles.Color4f(1.0, 1.0, 1.0, 1.0);
+            gles.MatrixMode(gles11::PROJECTION);
+            gles.LoadIdentity();
+            gles.MatrixMode(gles11::MODELVIEW);
+            gles.LoadIdentity();
+            present_frame(gles.as_mut(), viewport, rotation, cursor);
+        }
+        drop(gles);
+        window.swap_window();
+    }
     let obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
     obj.presented_pixels = None;
     obj.presented_gpu_frame = Some(frame);

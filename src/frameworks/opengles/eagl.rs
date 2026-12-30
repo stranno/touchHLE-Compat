@@ -174,7 +174,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     let candidate = if cfg!(target_os = "android")
-        && env.options.legacy_gpu_composition
+        && (env.options.legacy_gpu_composition || env.options.isolated_fullscreen)
         && !env.framework_state.opengles.compositor_share_attempted
     {
         env.framework_state.opengles.compositor_share_attempted = true;
@@ -346,9 +346,14 @@ pub const CLASSES: ClassExports = objc_classes! {
             drawable,
             renderbuffer,
         );
-        // re-borrow
-        unsafe {
-            present_renderbuffer(env);
+        // The ordinary quad temporarily changes guest GLES state. Keep the
+        // fullscreen shortcut but draw in the internal context when possible.
+        if env.options.isolated_fullscreen
+            && try_present_shared_frame(env, this, drawable, renderbuffer, true)
+        {
+            log_once!("Presenting fullscreen frames in the shared GPU context");
+        } else {
+            unsafe { present_renderbuffer(env) };
         }
         crate::diagnostics::time_end("direct_present_including_swap", diag_start);
     } else {
@@ -372,7 +377,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         // GPU-side shared renderbuffer snapshot first on the verified context.
         // On unsupported drivers or any copy error, read the very same frame
         // using the existing RAM path.
-        if !try_present_shared_frame(env, this, drawable, renderbuffer) {
+        if !env.options.legacy_gpu_composition
+            || !try_present_shared_frame(env, this, drawable, renderbuffer, false)
+        {
             // The very slow and inefficient path: not only does glReadPixels()
             // block the thread until rendering finishes, but the result has to be
             // copied back to system RAM, and then will have to be copied to VRAM
@@ -421,9 +428,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 /// Only the first verified Android guest context can use this route. The
 /// guest doesn't mutate any of its GL bindings for the transfer; the internal
 /// context copies the shared renderbuffer after its producer fence.
-fn try_present_shared_frame(env: &mut Environment, context: id, drawable: id, renderbuffer: GLuint) -> bool {
+fn try_present_shared_frame(
+    env: &mut Environment,
+    context: id,
+    drawable: id,
+    renderbuffer: GLuint,
+    fullscreen: bool,
+) -> bool {
     if !cfg!(target_os = "android")
-        || !env.options.legacy_gpu_composition
         || env.current_thread != 0
         || !env.objc.borrow::<EAGLContextHostObject>(context).compositor_shared
         || *env.framework_state.opengles.current_ctx_for_thread(env.current_thread) != Some(context)
@@ -455,7 +467,7 @@ fn try_present_shared_frame(env: &mut Environment, context: id, drawable: id, re
     };
 
     let copied = crate::frameworks::core_animation::present_shared_renderbuffer(
-        env, drawable, renderbuffer, dimensions, producer_fence,
+        env, drawable, renderbuffer, dimensions, producer_fence, fullscreen,
     );
     crate::diagnostics::time_end("gpu_copy_total", start);
     if copied {
@@ -465,7 +477,10 @@ fn try_present_shared_frame(env: &mut Environment, context: id, drawable: id, re
         // Do not repeatedly probe a rejected driver/format every frame.
         env.objc.borrow_mut::<EAGLContextHostObject>(context).compositor_shared = false;
         crate::diagnostics::count("gpu_copy_fallback");
-        log!("Shared renderbuffer copy failed; restoring RAM readback for this EAGL context");
+        // A failed copy can still have submitted GPU commands. The direct
+        // fallback reuses the guest renderbuffer immediately.
+        env.window_mut().wait_for_pending_gpu_copy();
+        log!("Shared renderbuffer copy failed, reverting to ordinary presentation");
         false
     }
 }
