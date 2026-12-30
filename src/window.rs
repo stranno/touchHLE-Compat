@@ -931,13 +931,20 @@ impl Window {
     /// Request one finite pulse. Android uses its own actuator even when
     /// a controller is connected. Desktop uses the first working controller.
     pub(crate) fn vibrate(&mut self, duration_ms: u32) -> &'static str {
+        self.rumble(duration_ms, None)
+    }
+
+    /// SDL takes independent low/high frequency amplitudes. Android has
+    /// one actuator, and uses the platform default for system vibration.
+    pub(crate) fn rumble(&mut self, duration_ms: u32, motors: Option<(u16, u16)>) -> &'static str {
         #[cfg(target_os = "android")]
         {
             extern "C" {
-                fn touchhle_vibrate(duration_ms: u32) -> bool;
+                fn touchhle_vibrate(duration_ms: u32, amplitude: i32) -> bool;
             }
             // Called on the parent stack for SDL's JNI bridge.
-            if unsafe { touchhle_vibrate(duration_ms) } {
+            let amplitude = motors.map_or(-1, |(low, high)| i32::from((low.max(high) >> 8).max(1)));
+            if unsafe { touchhle_vibrate(duration_ms, amplitude) } {
                 "Android pulse requested"
             } else {
                 "Android vibrator unavailable"
@@ -945,9 +952,10 @@ impl Window {
         }
         #[cfg(not(target_os = "android"))]
         {
+            let (low, high) = motors.unwrap_or((0x8000, 0x8000));
             for controller in &mut self.controllers {
                 if controller.has_rumble()
-                    && controller.set_rumble(0x8000, 0x8000, duration_ms).is_ok()
+                    && controller.set_rumble(low, high, duration_ms).is_ok()
                 {
                     return "controller pulse requested";
                 }

@@ -897,6 +897,20 @@ impl Dyld {
         Ok(function_ptr)
     }
 
+    /// Bind an already validated one-word ARM return stub before CPU startup.
+    pub(crate) fn bind_return_stub(
+        &mut self,
+        mem: &mut Mem,
+        addr: u32,
+        symbol: &'static str,
+        f: HostFunction,
+    ) {
+        let idx = self.linked_host_functions.len() as u32;
+        self.linked_host_functions.push((symbol, f));
+        let svc = (idx + Self::SVC_LINKED_FUNCTIONS_BASE) | Self::SVC_LAZY_LINK_RET_FLAG;
+        mem.write(MutPtr::from_bits(addr), encode_a32_svc(svc));
+    }
+
     pub fn create_guest_function(
         &mut self,
         mem: &mut Mem,

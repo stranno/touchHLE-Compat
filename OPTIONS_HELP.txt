@@ -368,6 +368,11 @@ Vibration:
         Use the Android device vibrator or the first available desktop
         controller with rumble support. Each pulse lasts about 400 ms.
 
+    --thps2-rumble
+        Enable optional game-driven rumble in Tony Hawk's Pro Skater 2
+        (iOS 1.02, supported ARMv6 executable only). Off by default.
+        --no-vibration also disables these effects.
+
 Movie playback (Windows / Android):
     --no-native-movies
         Skip movies using the previous simulated completion behavior.

@@ -41,12 +41,12 @@ std::atomic<int64_t> next_token{1};
 }
 
 // Reuse the SDL Activity bridge independently of movie playback.
-extern "C" bool touchhle_vibrate(uint32_t duration_ms) {
+extern "C" bool touchhle_vibrate(uint32_t duration_ms, int32_t amplitude) {
     Ref ref;
-    jmethodID method = ref.method("nativeVibrate", "(J)Z");
+    jmethodID method = ref.method("nativeVibrate", "(JI)Z");
     if (!method) return false;
     jboolean requested = ref.env->CallBooleanMethod(
-        ref.activity, method, static_cast<jlong>(duration_ms));
+        ref.activity, method, static_cast<jlong>(duration_ms), static_cast<jint>(amplitude));
     return ref.ok() && requested == JNI_TRUE;
 }
 

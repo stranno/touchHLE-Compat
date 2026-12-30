@@ -66,6 +66,7 @@ pub struct Options {
     pub legacy_2d_audio: bool,
     pub trism_menu_sound: bool,
     pub vibration: bool,
+    pub thps2_rumble: bool,
     pub native_movies: bool,
     pub legacy_movie_late_stop: bool,
     pub legacy_movie_stop_notify: bool,
@@ -117,6 +118,7 @@ impl Default for Options {
             legacy_2d_audio: false,
             trism_menu_sound: false,
             vibration: true,
+            thps2_rumble: false,
             native_movies: true,
             legacy_movie_late_stop: false,
             legacy_movie_stop_notify: false,
@@ -307,6 +309,8 @@ impl Options {
             self.trism_menu_sound = true;
         } else if arg == "--no-trism-menu-sound" {
             self.trism_menu_sound = false;
+        } else if arg == "--thps2-rumble" {
+            self.thps2_rumble = true;
         } else if arg == "--vibration" {
             self.vibration = true;
         } else if arg == "--no-vibration" {

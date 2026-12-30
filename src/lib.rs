@@ -36,6 +36,7 @@ mod cpu;
 mod debug;
 mod dyld;
 mod environment;
+mod thps2;
 mod font;
 mod frameworks;
 mod fs;

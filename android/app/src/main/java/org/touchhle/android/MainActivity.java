@@ -43,7 +43,7 @@ public class MainActivity extends SDLActivity {
     // Called from SDL's native thread. The system service handles the timer
     // and Android decides whether game vibrations are allowed.
     @SuppressWarnings("deprecation")
-    public boolean nativeVibrate(long durationMs) {
+    public boolean nativeVibrate(long durationMs, int amplitude) {
         try {
             Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             if (vibrator == null || !vibrator.hasVibrator()) return false;
@@ -51,7 +51,7 @@ public class MainActivity extends SDLActivity {
                     .setUsage(AudioAttributes.USAGE_GAME).build();
             if (Build.VERSION.SDK_INT >= 26) {
                 vibrator.vibrate(VibrationEffect.createOneShot(
-                        durationMs, VibrationEffect.DEFAULT_AMPLITUDE), attributes);
+                        durationMs, vibrator.hasAmplitudeControl() ? amplitude : VibrationEffect.DEFAULT_AMPLITUDE), attributes);
             } else {
                 vibrator.vibrate(durationMs, attributes);
             }

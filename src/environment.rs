@@ -539,6 +539,12 @@ impl Environment {
 
         let mut dyld = dyld::Dyld::new();
         dyld.do_initial_linking(&bins, &mut mem, &mut objc);
+        if options.thps2_rumble
+            && options.vibration
+            && bundle.bundle_identifier() == "com.activision.thps2"
+        {
+            crate::thps2::install(bundle.bundle_version(), &bins[0], &mut dyld, &mut mem);
+        }
 
         let cpu = cpu::Cpu::new(match options.direct_memory_access {
             true => Some(&mut mem),
