@@ -174,6 +174,8 @@ cargoNdk {
 }
 
 dependencies {
+    // Software MPEG-4 Visual decoding for the verified CBNK 3D intro.
+    implementation("org.jcodec:jcodec:0.2.5")
     implementation(fileTree("libs") {
         include("*.jar")
     })

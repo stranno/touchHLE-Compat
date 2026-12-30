@@ -18,7 +18,9 @@ import android.view.TextureView;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import org.libsdl.app.SDLActivity;
 
 /**
@@ -42,6 +44,7 @@ public class MainActivity extends SDLActivity {
     private long uiToken;
     private FrameLayout movieOverlay;
     private TextureView movieTexture;
+    private MovieFrames movieFrames;
     private MediaPlayer moviePlayer;
     private Surface movieSurface;
     private boolean moviePrepared;
@@ -50,6 +53,7 @@ public class MainActivity extends SDLActivity {
     private int movieWidth, movieHeight;
 
     public boolean nativeMovieStart(String path, long token) {
+        final LegacyMp4v softwareVideo = openSoftwareVideo(path);
         movieToken = token;
         movieStatus = 0;
         runOnUiThread(() -> {
@@ -60,8 +64,12 @@ public class MainActivity extends SDLActivity {
             movieOverlay = new FrameLayout(this);
             movieOverlay.setBackgroundColor(Color.BLACK);
             movieOverlay.setClickable(true);
-            movieTexture = new TextureView(this);
-            movieOverlay.addView(movieTexture, new FrameLayout.LayoutParams(
+            if (softwareVideo == null) movieTexture = new TextureView(this);
+            else {
+                Log.i("touchHLE", "Using software MPEG-4 Visual video with MediaPlayer audio");
+                movieFrames = new MovieFrames(this, softwareVideo);
+            }
+            movieOverlay.addView(movieTexture != null ? movieTexture : movieFrames, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
                     Gravity.CENTER));
             Button skip = new Button(this);
@@ -71,60 +79,79 @@ public class MainActivity extends SDLActivity {
                     Gravity.TOP | Gravity.RIGHT);
             skip.setOnClickListener(v -> finishMovie(token, 4));
             movieOverlay.addView(skip, skipLayout);
-            movieOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or_, ob) ->
-                    fitMovie());
-            movieTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int w, int h) {
-                    if (uiToken != token || movieToken != token) return;
-                    try {
-                        movieSurface = new Surface(texture);
-                        MediaPlayer player = new MediaPlayer();
-                        moviePlayer = player;
-                        player.setSurface(movieSurface);
-                        // Pass an open descriptor rather than relying on the media
-                        // service's access to app-specific external storage.
-                        try (FileInputStream input = new FileInputStream(path)) {
-                            player.setDataSource(input.getFD());
-                        }
-                        player.setOnPreparedListener(mp -> {
-                            if (!isCurrentMovie(token, mp)) return;
-                            moviePrepared = true;
-                            movieWidth = mp.getVideoWidth();
-                            movieHeight = mp.getVideoHeight();
-                            fitMovie();
-                            updateMoviePlayState();
-                        });
-                        player.setOnVideoSizeChangedListener((mp, width, height) -> {
-                            if (!isCurrentMovie(token, mp)) return;
-                            movieWidth = width;
-                            movieHeight = height;
-                            fitMovie();
-                        });
-                        player.setOnCompletionListener(mp -> {
-                            if (isCurrentMovie(token, mp)) finishMovie(token, 3);
-                        });
-                        player.setOnErrorListener((mp, what, extra) -> {
-                            Log.w("touchHLE", "Native movie error: " + what + ", " + extra);
-                            if (isCurrentMovie(token, mp)) finishMovie(token, -1);
-                            return true;
-                        });
-                        player.prepareAsync();
-                    } catch (Exception e) {
-                        Log.w("touchHLE", "Native movie could not prepare", e);
-                        finishMovie(token, -1);
+            if (movieTexture != null) {
+                movieOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or_, ob) ->
+                        fitMovie());
+                movieTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                    @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int w, int h) {
+                        if (uiToken != token || movieToken != token) return;
+                        prepareMovie(path, token, texture);
                     }
-                }
-                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
-                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
-                    if (uiToken == token && movieToken == token) finishMovie(token, -1);
-                    return true;
-                }
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {}
-            });
+                    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
+                    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
+                        if (uiToken == token && movieToken == token) finishMovie(token, -1);
+                        return true;
+                    }
+                    @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {}
+                });
+            }
             addContentView(movieOverlay, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (movieFrames != null) prepareMovie(path, token, null);
         });
         return true;
+    }
+
+    private static LegacyMp4v openSoftwareVideo(String path) {
+        try {
+            return LegacyMp4v.open(new File(path));
+        } catch (IOException | RuntimeException e) {
+            Log.w("touchHLE", "Using native video after MPEG-4 probe failure", e);
+            return null;
+        }
+    }
+
+    private void prepareMovie(String path, long token, SurfaceTexture texture) {
+        try {
+            MediaPlayer player = new MediaPlayer();
+            moviePlayer = player;
+            // Without a surface MediaPlayer supplies audio, timing and completion only.
+            if (texture != null) {
+                movieSurface = new Surface(texture);
+                player.setSurface(movieSurface);
+            }
+            // Pass an open descriptor rather than relying on the media
+            // service's access to app-specific external storage.
+            try (FileInputStream input = new FileInputStream(path)) {
+                player.setDataSource(input.getFD());
+            }
+            player.setOnPreparedListener(mp -> {
+                if (!isCurrentMovie(token, mp)) return;
+                moviePrepared = true;
+                movieWidth = mp.getVideoWidth();
+                movieHeight = mp.getVideoHeight();
+                fitMovie();
+                updateMoviePlayState();
+            });
+            player.setOnVideoSizeChangedListener((mp, width, height) -> {
+                if (!isCurrentMovie(token, mp)) return;
+                movieWidth = width;
+                movieHeight = height;
+                fitMovie();
+            });
+            player.setOnCompletionListener(mp -> {
+                if (isCurrentMovie(token, mp)) finishMovie(token, 3);
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                Log.w("touchHLE", "Native movie error: " + what + ", " + extra);
+                if (isCurrentMovie(token, mp)) finishMovie(token, -1);
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            Log.w("touchHLE", "Native movie could not prepare", e);
+            finishMovie(token, -1);
+        }
     }
 
     private boolean isCurrentMovie(long token, MediaPlayer player) {
@@ -151,8 +178,10 @@ public class MainActivity extends SDLActivity {
         try {
             if (movieWantsPlay && movieForeground) {
                 moviePlayer.start();
+                if (movieFrames != null) movieFrames.play(moviePlayer);
                 movieStatus = 1;
             } else {
+                if (movieFrames != null) movieFrames.pauseFrames();
                 if (moviePlayer.isPlaying()) moviePlayer.pause();
                 movieStatus = 2;
             }
@@ -173,6 +202,10 @@ public class MainActivity extends SDLActivity {
         uiToken = 0;
         moviePrepared = false;
         movieWidth = movieHeight = 0;
+        if (movieFrames != null) {
+            movieFrames.close();
+            movieFrames = null;
+        }
         if (moviePlayer != null) {
             moviePlayer.release();
             moviePlayer = null;
