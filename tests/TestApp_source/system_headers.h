@@ -150,7 +150,15 @@ typedef double NSTimeInterval;
 @interface NSURL : NSObject
 @end
 
+@interface NSPropertyListSerialization : NSObject
++ (id)propertyListFromData:(id)data
+          mutabilityOption:(NSUInteger)option
+                    format:(NSUInteger *)format
+          errorDescription:(NSString **)error;
+@end
+
 @interface NSData : NSObject
++ (id)data;
 + (id)dataWithContentsOfURL:(NSURL *)url;
 @end
 
@@ -524,6 +532,7 @@ typedef enum {
 - (void)setNumberOfLines:(NSInteger)lines;
 @end
 @interface UIImage : NSObject
++ (id)imageWithData:(NSData *)data;
 + (instancetype)imageWithCGImage:(CGImageRef)cgImage;
 @end
 @interface UIImageView : UIView

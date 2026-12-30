@@ -5910,6 +5910,23 @@ int test_NSInvocation_pointer() {
 }
 @end
 
+int test_NSData_empty_decoding() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSData *empty = [NSData data];
+  NSString *error = nil;
+  id plist = [NSPropertyListSerialization propertyListFromData:empty
+                                             mutabilityOption:0
+                                                       format:NULL
+                                             errorDescription:&error];
+  int result = 0;
+  if (!empty || plist || !error)
+    result = -1;
+  else if ([UIImage imageWithData:empty])
+    result = -2;
+  [pool drain];
+  return result;
+}
+
 int test_NSKeyedArchiver_encodeIntForKey() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
 
@@ -6803,6 +6820,7 @@ struct {
     FUNC_DEF(test_strftime),
     FUNC_DEF(test_wcsftime),
     FUNC_DEF(test_RespondsToSelector),
+    FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
     FUNC_DEF(test_NSKeyedArchiver_NSKeyedUnarchiver),
     FUNC_DEF(test_NSKeyedArchiver_NSDictionary_of_NSArray_of_NSStrings),
