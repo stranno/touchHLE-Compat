@@ -66,3 +66,61 @@ videos have not all been checked.
   the test career and inspect the skater and park in Marseille. If there
   is corruption, record the GPU, renderer, game version and camera angle.
   For a crash, include the log and whether it occurred on entry or mid-run.
+
+## Optional rumble restoration
+
+[Windows and Android test build](https://github.com/stranno/touchHLE-Compat/actions/runs/52830329491)
+at `c024ded5`. The unmodified iOS port does not issue iPhone vibration
+requests. This enhancement is off by default. To enable it, add the following
+line to `touchHLE_options.txt`. If an entry already exists for the game,
+append the flag to that line instead. Only the first matching entry is read.
+
+```text
+com.activision.thps2: --thps2-rumble
+```
+
+Remove the flag to return to stock behavior. The global `--no-vibration`
+switch also suppresses the enhancement. Ordinary system vibration, including
+Space Monkey's 400 ms pulse, keeps its existing defaults.
+
+### How it works
+
+The engine still generates controller effects. Calls from jump, terrain,
+rail, bail and collision code can reach Pad_ActuatorOn, which forwards
+the pad, duration, motor and power to PCINPUT_ActuatorOn. Both PCINPUT
+actuator routines immediately return in this port.
+
+Before CPU startup, check the bundle ID, version, both ARM symbol addresses,
+their placement in __text and both return instructions. If any check fails,
+leave the executable alone. Otherwise bind the one-word On stub in guest
+memory to a host function via touchHLE's existing SVC return mechanism.
+The IPA and career saves are never patched. A stripped or different build
+may be rejected even if its marketing version matches.
+
+Pad_Update sends Off for both motors on both pads every frame when it sees
+no console hardware. Passing these through would cut pulses short. Instead,
+leave Off untouched and issue self-terminating pulses for player one.
+Timing is an approximation at 60 ticks per second, capped at 500 ms. A new
+request replaces the previous effect. Motor 0 drives the high-frequency
+motor at full strength. Motor 1 maps 8-bit power to the low-frequency motor.
+Android uses a single vibrator with amplitude control where available,
+otherwise the platform default. Very short pulses may feel weak on some
+devices. The original controller waveforms have not been measured.
+
+### Verification
+
+In The Hangar, tap Ollie. The first pulse should log a duration of 33 ms,
+motor 1 and power 255. Look for "controller pulse requested" on Windows
+or "Android pulse requested" on Android. A successful request alone cannot
+confirm that the hardware moved. Check a jump and a fall on a real device.
+
+- A Linux test build with a temporary SDL virtual controller recorded
+  nine low-frequency pulses at 65535, each followed by a return to zero.
+  The virtual device is excluded from distributed builds.
+- With no controller, the regular build reported the unavailable device
+  on the first jump and gameplay continued.
+- Both new tests passed, including disabled defaults, invalid requests,
+  motor mapping and the duration limit. ARM TestApp passed 115/115.
+  Host tests passed 70/71 with the same duplicate export noted above.
+- With both flags set (`--thps2-rumble --no-vibration`), repeated jumps
+  in The Hangar produced zero virtual controller rumble callbacks.
