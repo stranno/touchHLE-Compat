@@ -1,8 +1,8 @@
 # Space Monkey (Glu, 2008)
 
-Tested with version 1.0, bundle ID `com.glu.spacemonkey1`. The Linux smoke
-test reached playable tutorial gameplay. Native playback and transitions
-still need Windows and Android checks.
+Tested with version 1.0, bundle ID `com.glu.spacemonkey1`. The tester confirmed
+playable builds on Windows and Android at 46267b8a. Physical vibration
+requires a separate check on the newer build.
 
 ## Movie orientation
 
@@ -58,14 +58,31 @@ SHA-256 values for each compressed stream before and after the edit.
   test_mbsrtowcs. The Rust library suite passed 66/67. The duplicate
   export check finds _Block_object_dispose in both src/objc.rs and
   src/libc/blocks.rs, already present at 79b9c08d.
-- [Windows and Android CI for the first NSData change](https://github.com/stranno/touchHLE-Compat/actions/runs/52797818636)
-  covers only 4ae7c880. Use a build containing 54ae1ad6 or later for playtesting.
+- [Windows and Android build 46267b8a](https://github.com/stranno/touchHLE-Compat/actions/runs/52800585176)
+  passed the tester's playback and skip checks on both platforms. They
+  completed several Android levels with working graphics and audio.
+  Vibration was enabled in the game but the emulator only logged a TODO.
 
-## Short device check
+## System vibration
 
-On Windows and Android let the Glu logo finish. Check that it reads
-upright, the menu appears and Play starts the story on a fresh save.
-Read the station sign in landscape and verify the transition to the
-portrait tutorial. On a resumed save the story may be skipped. Drag to
-rotate, catch one object and check the score. Longer sessions, later
-movies and full progression remain untested.
+The ARM executable calls AudioServicesPlaySystemSound with 0xFFF from
+CLevel::OnLevelFailed, CMonkey::Hurt, CMonkey::HitEnemy and CTiltMeter::Update.
+These are conditional call sites. For a short hardware check, enable vibration
+in the game and fail a level. Collecting ordinary items is not a reliable test.
+
+The shared AudioServices implementation approximates a pulse with 400 ms
+because the guest supplies no timing or strength. Android uses the device
+vibrator with game audio attributes and system default strength. Desktop
+builds request half strength on both motors of the first SDL controller
+that accepts rumble. Use --no-vibration to disable it or --vibration to
+restore the default. Neither option forces the game to request a pulse.
+
+Look for "System vibration:" in touchHLE_log.txt. A request confirms that
+the platform API accepted the call. Device policy or hardware can still
+suppress feedback. If the line is absent, check the build and in-game event.
+
+The updated ARM test app passed 114/114 headless and in windowed Linux
+tests. A temporary SDL virtual controller recorded 32768 on each motor
+with vibration enabled and no rumble callback with --no-vibration. The
+test also passed with no controller attached. Physical Android and Windows
+controller feedback remain unverified.
