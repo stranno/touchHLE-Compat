@@ -1,4 +1,4 @@
-# Tony Hawk's Pro Skater 2 (iOS 1.02)
+# Tony Hawk's Pro Skater 2 (iOS 1.02 and 1.2.1)
 
 Bundle ID `com.activision.thps2`. [Windows and Android test build](https://github.com/stranno/touchHLE-Compat/actions/runs/52823444743) at `b9bf2630`.
 
@@ -124,3 +124,49 @@ confirm that the hardware moved. Check a jump and a fall on a real device.
   Host tests passed 70/71 with the same duplicate export noted above.
 - With both flags set (`--thps2-rumble --no-vibration`), repeated jumps
   in The Hangar produced zero virtual controller rumble callbacks.
+
+## Version 1.2.1 and rumble tuning
+
+[Windows and Android test build](https://github.com/stranno/touchHLE-Compat/actions/runs/52834426260)
+at `91d9b0c7`. The two tested packages report CFBundleVersion 1.02 and
+1.2.1. Both use com.activision.thps2 and target iPhone OS 2.2.1 or later.
+
+### Focused comparison
+
+- The five ARM functions CBruce::Vibrate, Pad_ActuatorOn/Off and
+  PCINPUT_ActuatorOn/Off are byte-identical across the two executables.
+  The two PCINPUT stubs still return immediately. Neither executable
+  imports AudioServicesPlaySystemSound. The opt-in enhancement now accepts
+  1.2.1 with the same symbol, address and instruction checks.
+- Comparing the PKR2 directory and payloads by path found all 2,113
+  original entries unchanged. The eight additions are four sizes of the
+  Neversoft logo (data/logos/D_NEVE01 through D_NEVE04) and four button
+  labels (data/lti/BTNFNT1 through BTNFNT4, GRIND, GRAB, OLLIE, FLIP).
+  The earlier executable already references the four logo filenames.
+- MainWindow.nib reorders the delegate, window and glView connections
+  with the same endpoints. The executables differ, including code in
+  the trick selection menus. This comparison does not establish a list
+  of gameplay fixes. Package signing and repackaging differences are
+  excluded from the gameplay analysis.
+
+### Adjusting the feel
+
+Use a single entry in touchHLE_options.txt. For example:
+
+```text
+com.activision.thps2: --thps2-rumble --thps2-rumble-scale=3 --thps2-rumble-intensity=1.5
+```
+
+Both multipliers accept 0.1 through 4.0, default to 1.0 and require
+`--thps2-rumble`. Scale multiplies duration before rounding to milliseconds,
+with a 500 ms maximum. Intensity multiplies the output strength after
+motor selection, with a maximum of 255. A full-power Ollie can only
+be made longer. On Android without amplitude control, only the timing
+change is felt. The global vibration switch continues to take priority.
+
+On Linux, the 1.02 career loaded in 1.2.1 and The Hangar was playable.
+For a two-tick Ollie, the first pulse log showed 100 ms and output 255
+on 1.02 with scale 3 and intensity 1.5. On 1.2.1 it showed 100 ms and
+output 128 with scale 3 and intensity 0.5. These runs verified the
+requested values without a physical controller. The ARM suite passed
+115/115. Host tests passed 71/72 with the existing duplicate export.
