@@ -928,6 +928,34 @@ impl Window {
         event
     }
 
+    /// Request one finite pulse. Android uses its own actuator even when
+    /// a controller is connected. Desktop uses the first working controller.
+    pub(crate) fn vibrate(&mut self, duration_ms: u32) -> &'static str {
+        #[cfg(target_os = "android")]
+        {
+            extern "C" {
+                fn touchhle_vibrate(duration_ms: u32) -> bool;
+            }
+            // Called on the parent stack for SDL's JNI bridge.
+            if unsafe { touchhle_vibrate(duration_ms) } {
+                "Android pulse requested"
+            } else {
+                "Android vibrator unavailable"
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            for controller in &mut self.controllers {
+                if controller.has_rumble()
+                    && controller.set_rumble(0x8000, 0x8000, duration_ms).is_ok()
+                {
+                    return "controller pulse requested";
+                }
+            }
+            "no rumble controller available"
+        }
+    }
+
     fn controller_added(&mut self, joystick_idx: u32) {
         let Ok(controller) = self.controller_ctx.open(joystick_idx) else {
             log!("Warning: A new controller was connected, but it couldn't be accessed!");

@@ -10,7 +10,11 @@ package org.touchhle.android;
 
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
+import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Surface;
@@ -34,6 +38,28 @@ public class MainActivity extends SDLActivity {
             "SDL2",
             "touchHLE"
         };
+    }
+
+    // Called from SDL's native thread. The system service handles the timer
+    // and Android decides whether game vibrations are allowed.
+    @SuppressWarnings("deprecation")
+    public boolean nativeVibrate(long durationMs) {
+        try {
+            Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (vibrator == null || !vibrator.hasVibrator()) return false;
+            AudioAttributes attributes = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME).build();
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(VibrationEffect.createOneShot(
+                        durationMs, VibrationEffect.DEFAULT_AMPLITUDE), attributes);
+            } else {
+                vibrator.vibrate(durationMs, attributes);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("touchHLE", "Unable to vibrate", e);
+            return false;
+        }
     }
 
     // SDL calls the public bridge methods from its native thread. All view and

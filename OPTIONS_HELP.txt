@@ -357,6 +357,12 @@ Other options:
         no reason to enable this option. The number of bytes must be
         chosen carefully on a per-app basis.
 
+Vibration:
+    --vibration / --no-vibration
+        Enable (default) or disable iPhone system vibration requests.
+        Use the Android device vibrator or the first available desktop
+        controller with rumble support. Each pulse lasts about 400 ms.
+
 Movie playback (Windows / Android):
     --no-native-movies
         Skip movies using the previous simulated completion behavior.

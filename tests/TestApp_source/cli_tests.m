@@ -5927,6 +5927,13 @@ int test_NSInvocation_pointer() {
 }
 @end
 
+// AudioServices must tolerate a missing window and vibration hardware.
+extern void AudioServicesPlaySystemSound(uint32_t soundID);
+int test_system_vibration() {
+  AudioServicesPlaySystemSound(0xfff); // kSystemSoundID_Vibrate
+  return 0;
+}
+
 int test_NSData_empty_decoding() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSData *empty = [NSData data];
@@ -6838,6 +6845,7 @@ struct {
     FUNC_DEF(test_strftime),
     FUNC_DEF(test_wcsftime),
     FUNC_DEF(test_RespondsToSelector),
+    FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
     FUNC_DEF(test_NSKeyedArchiver_NSKeyedUnarchiver),

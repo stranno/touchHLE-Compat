@@ -274,7 +274,15 @@ fn AudioServicesPlaySystemSound(env: &mut Environment, sys_sound_id: SystemSound
     crate::diagnostics::count("system_sound_play");
     crate::diagnostics::note("system-sound-play", format_args!("id={sys_sound_id:#x}"));
     if sys_sound_id == kSystemSoundID_Vibrate {
-        log!("TODO: vibration (AudioServicesPlaySystemSound)");
+        // The guest supplies no duration. Approximate a classic iPhone pulse.
+        let result = if !env.options.vibration {
+            "disabled"
+        } else if env.window.is_none() {
+            "headless"
+        } else {
+            env.on_parent_stack_in_coroutine(|window, _| window.vibrate(400))
+        };
+        log!("System vibration: {result}");
     } else {
         let (state, context) =
             State::get_with_context(&mut env.framework_state, &mut env.openal_manager);

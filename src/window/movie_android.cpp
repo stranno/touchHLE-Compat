@@ -40,6 +40,16 @@ struct Session { jlong token; };
 std::atomic<int64_t> next_token{1};
 }
 
+// Reuse the SDL Activity bridge independently of movie playback.
+extern "C" bool touchhle_vibrate(uint32_t duration_ms) {
+    Ref ref;
+    jmethodID method = ref.method("nativeVibrate", "(J)Z");
+    if (!method) return false;
+    jboolean requested = ref.env->CallBooleanMethod(
+        ref.activity, method, static_cast<jlong>(duration_ms));
+    return ref.ok() && requested == JNI_TRUE;
+}
+
 extern "C" void* touchhle_movie_start(SDL_Window*, const uint16_t* path, size_t path_len) {
     Ref ref;
     jmethodID method = ref.method("nativeMovieStart", "(Ljava/lang/String;J)Z");
