@@ -40,7 +40,13 @@ fails. Other apps retain their existing defaults.
 
 ## Validation and device checks
 
-- [Windows and Android workflow for c532441a](https://github.com/stranno/touchHLE-Compat/actions/runs/52812371046).
+The tester confirmed that Crab Fever works on both Windows and Android
+with [build c532441a](https://github.com/stranno/touchHLE-Compat/actions/runs/52812371046).
+On the tested Android device, corruption had affected every screen and
+was most severe during gameplay. With the new profile, both menus and
+gameplay rendered correctly without enabling Force Composition.
+
+## Test coverage
 - ARM TestApp passed 115/115, including parent/worker isolation, invalid
   inputs, optional output and both setters. Rust library tests passed
   66/67 with the pre-existing duplicate __Block_object_dispose export.
@@ -48,14 +54,14 @@ fails. Other apps retain their existing defaults.
   Modo cangrejo, scored 110, paused and resumed. A temporary Linux build
   also exercised the shared GPU path on Mesa with two GL contexts and
   glFinish, reached Crab Fever and scored 290. The test override is
-  excluded from the shipped code. Native Adreno and EGL fence behavior
-  still need device confirmation. Dummy audio was used. The game logged
-  SoundEngine warnings during music changes, so verify music by ear.
-- On Android leave Force Composition off and use the updated default
-  options. Check the wooden menu signs, leaf edges, bubbles and character
-  silhouettes. The log should contain "Presenting fullscreen frames in
-  the shared GPU context". If corruption persists, capture that log and
-  compare the same screen with --no-isolated-fullscreen, then separately
-  with --force-composition. A saved session may open in the pause menu.
-- On both platforms enter Crab Fever and fire a few bubbles. Full level
-  progression and other game modes have not been exhaustively tested.
+  excluded from the shipped code. The device report confirms the visual
+  result. It does not identify which EGL synchronization path ran.
+- Local tests used dummy audio and logged SoundEngine warnings during
+  music changes. Full progression and other modes were not tested exhaustively.
+
+## If graphics regress
+
+Check the Android log for "Presenting fullscreen frames in the shared GPU
+context". Compare the same scene under the default profile and with
+`--no-isolated-fullscreen`. Use `--force-composition` separately as a
+reference. A saved session may open in the pause menu.
