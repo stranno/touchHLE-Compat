@@ -52,7 +52,7 @@ fn sync_context<'objc, 'win: 'objc>(
     // A prior compositor command may still be reading a shared renderbuffer.
     // Wait only on the first guest GL operation after that copy.
     window.wait_for_pending_gpu_copy();
-    let gles_ctx = get_thread_context(state, objc, current_thread);
+    let gles_ctx = get_thread_context(state, objc, current_thread, window);
     gles_ctx.make_current(window)
 }
 
@@ -60,9 +60,8 @@ fn get_thread_context<'objc>(
     state: &mut State,
     objc: &'objc mut crate::objc::ObjC,
     current_thread: crate::ThreadId,
+    window: &mut crate::window::Window,
 ) -> &'objc mut dyn crate::gles::GLESContext {
     let current_ctx = state.current_ctx_for_thread(current_thread);
-    let host_obj = objc.borrow_mut::<eagl::EAGLContextHostObject>(current_ctx.unwrap());
-    let gles_ctx = host_obj.gles_ctx.as_deref_mut().unwrap();
-    gles_ctx
+    eagl::context_for_use(objc, current_ctx.unwrap(), window)
 }

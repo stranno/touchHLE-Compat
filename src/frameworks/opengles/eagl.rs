@@ -59,7 +59,11 @@ const kEAGLRenderingAPIOpenGLES2: EAGLRenderingAPI = 2;
 #[allow(dead_code)]
 const kEAGLRenderingAPIOpenGLES3: EAGLRenderingAPI = 3;
 
+mod offscreen;
+
 pub(super) struct EAGLContextHostObject {
+    worker: Option<offscreen::Worker>,
+    offscreen: Option<(id, offscreen::Slot)>,
     pub(super) gles_ctx: Option<Box<dyn GLESContext>>,
     // First independent native guest context only, after validating actual
     // renderbuffer sharing. Other guest sharegroups retain the CPU path.
@@ -73,6 +77,20 @@ pub(super) struct EAGLContextHostObject {
 }
 impl HostObject for EAGLContextHostObject {}
 
+pub(super) fn context_for_use<'a>(
+    objc: &'a mut crate::objc::ObjC,
+    current: id,
+    window: &mut crate::window::Window,
+) -> &'a mut dyn GLESContext {
+    let slot = objc.borrow::<EAGLContextHostObject>(current).offscreen.clone();
+    if let Some((root, slot)) = slot {
+        let root = objc.borrow_mut::<EAGLContextHostObject>(root);
+        root.worker.as_mut().unwrap().activate(&slot, window)
+    } else {
+        objc.borrow_mut::<EAGLContextHostObject>(current).gles_ctx.as_deref_mut().unwrap()
+    }
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -81,6 +99,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)alloc {
     let host_object = Box::new(EAGLContextHostObject {
+        worker: None,
+        offscreen: None,
         gles_ctx: None,
         compositor_shared: false,
         renderbuffer_drawable_bindings: Rc::new(RefCell::new(HashMap::new())),
@@ -133,31 +153,39 @@ pub const CLASSES: ClassExports = objc_classes! {
         return msg![env; this initWithAPI:api];
     }
 
-    let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
-    let prev_context = env.objc.borrow_mut::<EAGLContextHostObject>(group).gles_ctx.as_mut().unwrap();
-
-    // This is sort of a hack - we set the "current" context, then immediately
-    // drop it. Since we know all the code between here and creating the new
-    // context, we know that there won't be any context switches, so it's fine
-    // to do this.
-    {
-        let _prev_ctx = prev_context.make_current(window);
+    // A shared child may itself be passed as the group. Resolve its owner
+    // before creating any native contexts and keep independent groups apart.
+    let root = env.objc.borrow::<EAGLContextHostObject>(group)
+        .offscreen.as_ref().map_or(group, |(root, _)| *root);
+    let pool = cfg!(target_os = "android") && env.current_thread == 0
+        && env.bundle.bundle_identifier() == "com.popcap.bejeweled2"
+        && env.bundle.bundle_version() == "1.0";
+    if !pool || env.objc.borrow::<EAGLContextHostObject>(root).worker.is_none() {
+        let window = env.window.as_mut().unwrap();
+        let parent = env.objc.borrow_mut::<EAGLContextHostObject>(root);
+        drop(parent.gles_ctx.as_mut().unwrap().make_current(window));
+        window.set_share_with_current_context(true);
+        let mut context = create_gles1_ctx(env);
+        let window = env.window.as_mut().unwrap();
+        window.set_share_with_current_context(false);
+        if pool {
+            let worker = offscreen::Worker::new(context, window);
+            env.objc.borrow_mut::<EAGLContextHostObject>(root).worker = Some(worker);
+            log!("Sharing one offscreen GLES context for Bejeweled 2 v1.0");
+        } else {
+            {
+                let gl = context.make_current(window);
+                log!("Driver info: {}", unsafe { gl.driver_description() });
+            }
+            env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(context);
+        }
     }
-    env.window.as_mut().unwrap().set_share_with_current_context(true);
-
-    let mut gles1_ins = create_gles1_ctx(env);
-
-    let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
-    {
-        let gles1_ctx = gles1_ins.make_current(window);
-        log!("Driver info: {}", unsafe { gles1_ctx.driver_description() });
+    if pool {
+        retain(env, root);
+        env.objc.borrow_mut::<EAGLContextHostObject>(this).offscreen = Some((root, Default::default()));
     }
-
-    env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(gles1_ins);
-
-    env.window.as_mut().unwrap().set_share_with_current_context(false);
-
-    env.objc.borrow_mut::<EAGLContextHostObject>(this).renderbuffer_drawable_bindings = env.objc.borrow::<EAGLContextHostObject>(group).renderbuffer_drawable_bindings.clone();
+    env.objc.borrow_mut::<EAGLContextHostObject>(this).renderbuffer_drawable_bindings =
+        env.objc.borrow::<EAGLContextHostObject>(root).renderbuffer_drawable_bindings.clone();
     this
 }
 
@@ -220,7 +248,11 @@ pub const CLASSES: ClassExports = objc_classes! {
             release(env, drawable);
         }
     }
+    let owner = env.objc.borrow::<EAGLContextHostObject>(this).offscreen.as_ref().map(|(root, _)| *root);
     env.objc.dealloc_object(this, &mut env.mem);
+    if let Some(root) = owner {
+        release(env, root);
+    }
 }
 
 - (bool)renderbufferStorage:(NSUInteger)target
@@ -694,6 +726,7 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
         &mut env.framework_state.opengles,
         &mut env.objc,
         env.current_thread,
+        env.window.as_mut().unwrap(),
     );
 
     let mut gles_boxed = gles_ctx.make_current(env.window.as_mut().unwrap());
