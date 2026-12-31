@@ -790,6 +790,23 @@ impl Fs {
             return None;
         }
         canonical.extend_from_slice(&relative[1..]);
+        // Bejeweled 2 requests capitalized voice names such as Go.wav.
+        // Match only the final sound filename, preserving exact matches
+        // and rejecting ambiguous case variants in the read-only bundle.
+        if let ["sounds", name] = relative {
+            if self.lookup_node_inner(&canonical).is_none() {
+                let parent = &canonical[..canonical.len() - 1];
+                let FsNode::Directory { children, .. } = self.lookup_node_inner(parent)? else {
+                    return None;
+                };
+                let mut matches = children.keys().filter(|key| key.eq_ignore_ascii_case(name));
+                let actual = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                *canonical.last_mut()? = actual;
+            }
+        }
         match self.lookup_node_inner(&canonical) {
             Some(FsNode::Directory { writeable: None, .. })
             | Some(FsNode::File { writeable: false, .. }) => {
@@ -1496,6 +1513,10 @@ mod legacy_bundle_resource_tests {
 
     fn fixture() -> Fs {
         let bundle = FsNode::dir()
+            .with_child("sounds", FsNode::dir()
+                .with_child("go.wav", FsNode::resource_file("fixture".to_owned()))
+                .with_child("a.wav", FsNode::resource_file("fixture".to_owned()))
+                .with_child("A.wav", FsNode::resource_file("fixture".to_owned())))
             .with_child("properties", FsNode::dir()
                 .with_child("resources.xml", FsNode::resource_file("fixture".to_owned())))
             .with_child("Documents", FsNode::dir()
@@ -1529,6 +1550,21 @@ mod legacy_bundle_resource_tests {
         assert!(!fs.exists(GuestPath::new("/home/Documents/hidden.xml")));
         assert!(!fs.exists(GuestPath::new("/other/properties/resources.xml")));
         assert!(fs.exists(GuestPath::new("/home/Game.app/properties/resources.xml")));
+    }
+
+    #[test]
+    fn matches_unique_sound_filenames_only_in_legacy_aliases() {
+        let mut fs = fixture();
+        let voice = GuestPath::new("/home/sounds/Go.wav");
+        assert!(!fs.exists(voice));
+        fs.enable_legacy_bundle_resource_paths(GuestPath::new("/home/Game.app"));
+        assert_eq!(fs.legacy_bundle_resource_alias(voice).unwrap().as_str(),
+                   "/home/Game.app/sounds/go.wav");
+        assert_eq!(fs.access(voice), (true, true, false, false));
+        assert!(fs.exists(GuestPath::new("/home/sounds/A.wav")));
+        assert!(!fs.exists(GuestPath::new("/home/sounds/A.WAV")));
+        assert!(!fs.exists(GuestPath::new("/home/properties/Resources.xml")));
+        assert!(!fs.exists(GuestPath::new("/home/Game.app/sounds/Go.wav")));
     }
 
     #[test]
