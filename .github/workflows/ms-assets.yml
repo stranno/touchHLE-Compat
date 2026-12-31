@@ -1,0 +1,25 @@
+name: Verify and attach Ms. PAC-MAN build
+on:
+  push:
+    branches: [publish-ms-pac-man-c9075ebb]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify tested artifacts and upload to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh api repos/{owner}/{repo}/actions/artifacts/18365529697/zip > touchHLE-Compat-Windows-x64.zip
+          gh api repos/{owner}/{repo}/actions/artifacts/18367300903/zip > android.zip
+          echo '2c6ef9832a3ee51d63c0e5ed05b11b3c659fba7cbf93afaa81932eef80c8349d  touchHLE-Compat-Windows-x64.zip' | sha256sum -c
+          echo 'd6bb98f6eebf1a47e71799e274f61ad2645c336ffefe7b1955cf071ee5109743  android.zip' | sha256sum -c
+          unzip android.zip touchHLE-Compat-Android-arm64.apk
+          gh api 'repos/{owner}/{repo}/contents/LICENSE.binary?ref=c9075ebbd5348f136d9b3c2c1812af6da11552c4' -H 'Accept: application/vnd.github.raw+json' > LICENSE.binary
+          gh release view ms-pac-man-c9075ebb --json isDraft --jq .isDraft | grep -x true
+          gh release upload ms-pac-man-c9075ebb LICENSE.binary touchHLE-Compat-Windows-x64.zip touchHLE-Compat-Android-arm64.apk
