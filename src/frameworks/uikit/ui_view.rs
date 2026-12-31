@@ -75,6 +75,8 @@ pub struct State {
     pub(super) views: Vec<id>,
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
+    // UIKit starts with animations enabled, independently of block nesting.
+    pub(crate) animations_disabled: bool,
 }
 
 pub(super) struct UIViewHostObject {
@@ -172,6 +174,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (Class)layerClass {
     env.objc.get_known_class("CALayer", &mut env.mem)
+}
+
++ (())setAnimationsEnabled:(bool)enabled {
+    env.framework_state.uikit.ui_view.animations_disabled = !enabled;
+}
+
++ (bool)areAnimationsEnabled {
+    !env.framework_state.uikit.ui_view.animations_disabled
 }
 
 + (())setAnimationDuration:(NSTimeInterval)duration {
@@ -340,7 +350,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (())animateWithDuration:(NSTimeInterval)duration
                 animations:(ConstVoidPtr)animations
                 completion:(ConstVoidPtr)completion {
-    let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
+    let duration = if duration.is_finite() && !env.framework_state.uikit.ui_view.animations_disabled {
+        duration.max(0.0)
+    } else {
+        0.0
+    };
     if crate::diagnostics::enabled() {
         crate::diagnostics::note("view-animation", format_args!("duration={duration} completion={}", !completion.is_null()));
     }

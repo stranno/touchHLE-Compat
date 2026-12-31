@@ -783,5 +783,6 @@ fn is_implicit_animation_enabled(env: &mut Environment, layer: id) -> bool {
     let delegate = msg![env; layer delegate];
     let uiview_class = env.objc.get_known_class("UIView", &mut env.mem);
     let delegate_is_uiview: bool = msg![env; delegate isKindOfClass:uiview_class];
-    !delegate_is_uiview || env.framework_state.uikit.ui_view.animation_block_count > 0
+    let views = &env.framework_state.uikit.ui_view;
+    !delegate_is_uiview || (!views.animations_disabled && views.animation_block_count > 0)
 }
