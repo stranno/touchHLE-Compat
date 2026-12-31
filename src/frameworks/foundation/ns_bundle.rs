@@ -219,7 +219,20 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (id)pathForResource:(id)name // NSString*
                ofType:(id)extension { // NSString*
-    msg![env; this pathForResource:name ofType:extension inDirectory:nil]
+    let path: id = msg![env; this pathForResource:name ofType:extension inDirectory:nil];
+    // Both Platinum Sudoku builds explicitly release the autoreleased splash
+    // path after creating the URL. Balance that release so the URL still owns
+    // a live string after the pool drains. See dev-docs/platinum-sudoku.md.
+    if path != nil && extension == nil
+        && Some(this) == env.framework_state.foundation.ns_bundle.main_bundle
+        && env.bundle.bundle_identifier() == "com.gameloft.PlatinumSudoku"
+        && matches!(env.bundle.bundle_version(), "1.4.1" | "1.5.7")
+        && to_rust_string(env, name) == "Splash.mp4"
+    {
+        log!("Balancing Platinum Sudoku's release of the intro path");
+        retain(env, path);
+    }
+    path
 }
 - (id)URLForResource:(id)name // NSString*
        withExtension:(id)extension // NSString *
