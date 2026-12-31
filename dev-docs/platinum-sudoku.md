@@ -56,3 +56,44 @@ has not been measured.
   the intro path message once per lookup and no crash on return to the menu.
 - ARM TestApp passed 115/115. Host tests passed 71/72 with the pre-existing
   duplicate function export failure in no_duplicate_functions.
+
+## Android presentation and portrait video
+
+The tester confirmed the Windows startup fix. On Adreno 750, native GLES
+1.1 showed broken sprite transparency similar to Bubble Bash. The
+[combined test build](https://github.com/stranno/touchHLE-Compat/actions/runs/52959377167)
+uses the following profile for both versions.
+
+```text
+com.gameloft.PlatinumSudoku: --isolated-fullscreen --movie-rotation=90 --movie-rotation-file=Splash.mp4
+```
+
+The existing Android path presents the shared renderbuffer in a separate
+context when the sharing probe succeeds. This keeps the emulator's final
+draw out of the game's sprite state. A temporary Mesa test build enabled
+the shared path on Linux with two GL contexts and glFinish. Both games
+logged successful sharing and reached Quick game in Spanish. Hardware
+validation on Adreno remains pending. The test override is not shipped.
+
+The two Splash.mp4 files are identical. The title is sideways in the
+480 × 320 MPEG-4 Visual picture and the original track has an identity
+display matrix. The existing rotation helper sets a clockwise 90-degree
+transform on the temporary movie copy for native playback. A decoded
+frame from the transformed copy showed an upright 320 × 480 title.
+Audio and video packet hashes matched the originals, and applying the
+helper twice left the corrected matrix alone.
+
+### When the intro appears
+
+In both versions, choosing Yes at the first sound prompt requested
+Splash.mp4. Choosing No reached the menu without requesting the movie.
+The choice persists. With a saved 1.4.1 game, switching Sound back on
+in Options, returning to the main menu and restarting restored the
+request even with Effects off. The game controls this behavior. The
+emulator does not force playback or clear user data.
+
+On Android check the sound prompt, menus and board for transparent
+edges. With sound enabled, verify the title is upright, let the intro
+finish, then retry with Skip. If artifacts remain, check the log for
+"Presenting fullscreen frames in the shared GPU context" and the
+renderbuffer probe result.
