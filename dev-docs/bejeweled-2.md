@@ -71,7 +71,13 @@ their existing rules. The file lookup change applies on both platforms.
   The existing duplicate export of __Block_object_dispose still fails
   dyld::dylib_list::tests::no_duplicate_functions.
 - This host could not create even the initial native ES 1 context with
-  EGL or GLX. Android hardware verification remains open. Check the log
-  for "Sharing one offscreen GLES context for Bejeweled 2 v1.0", reach the
-  menu, make a match and return to the menu. Check for broken text,
-  missing gems and stale frames. Longer sessions remain untested.
+  EGL or GLX. The counts above come from Linux.
+
+## Android device validation
+
+The tester completed two levels on Android using the build at
+`fa78ec1d` and reported no issues. This confirms that the game passes
+the previous startup failure and remains playable through level changes
+on the tested device. The exact driver failure and the number of native
+contexts on Android were not measured in this test. Longer sessions and
+individual voice cues remain unverified.
