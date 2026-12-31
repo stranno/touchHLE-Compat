@@ -18,7 +18,7 @@ use super::cg_image::{
     self, kCGBitmapAlphaInfoMask, kCGBitmapByteOrderMask, kCGImageAlphaFirst, kCGImageAlphaLast,
     kCGImageAlphaNone, kCGImageAlphaNoneSkipFirst, kCGImageAlphaNoneSkipLast, kCGImageAlphaOnly,
     kCGImageAlphaPremultipliedFirst, kCGImageAlphaPremultipliedLast, kCGImageByteOrder32Big,
-    kCGImageByteOrderDefault, CGBitmapInfo, CGImageAlphaInfo, CGImageRef,
+    kCGImageByteOrder32Little, kCGImageByteOrderDefault, CGBitmapInfo, CGImageAlphaInfo, CGImageRef,
 };
 use super::{CGFloat, CGPoint, CGRect};
 use crate::dyld::{export_c_func, FunctionExports};
@@ -37,6 +37,7 @@ pub(super) struct CGBitmapContextData {
     bytes_per_row: GuestUSize,
     color_space: &'static str,
     alpha_info: CGImageAlphaInfo,
+    little_endian_32: bool,
 }
 
 pub fn CGBitmapContextCreate(
@@ -83,6 +84,7 @@ pub fn CGBitmapContextCreate(
             bytes_per_row,
             color_space,
             alpha_info: bitmap_info & kCGBitmapAlphaInfoMask,
+            little_endian_32: bitmap_info & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
         }),
         // TODO: is this the correct default?
         rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
@@ -159,6 +161,7 @@ fn bitmap_snapshot_rgba(data: &CGBitmapContextData, source: &[u8]) -> Vec<u8> {
 
     if data.color_space == kCGColorSpaceGenericRGB
         && data.alpha_info == kCGImageAlphaPremultipliedLast
+        && !data.little_endian_32
         && stride == row_len
     {
         return source.to_vec();
@@ -189,7 +192,10 @@ fn bitmap_snapshot_rgba(data: &CGBitmapContextData, source: &[u8]) -> Vec<u8> {
 
 fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
     let byte_order = bitmap_info & kCGBitmapByteOrderMask;
-    if byte_order != kCGImageByteOrderDefault && byte_order != kCGImageByteOrder32Big {
+    if !matches!(
+        byte_order,
+        kCGImageByteOrderDefault | kCGImageByteOrder32Big | kCGImageByteOrder32Little
+    ) {
         return Err(()); // TODO: handle other byte orders
     }
 
@@ -198,6 +204,7 @@ fn components_for_rgb(bitmap_info: CGBitmapInfo) -> Result<GuestUSize, ()> {
         return Err(()); // TODO: handle other cases (float)
     }
     match alpha_info & kCGBitmapAlphaInfoMask {
+        kCGImageAlphaNone | kCGImageAlphaOnly if byte_order == kCGImageByteOrder32Little => Err(()),
         kCGImageAlphaNone => Ok(3), // RGB
         kCGImageAlphaPremultipliedLast
         | kCGImageAlphaPremultipliedFirst
@@ -323,7 +330,7 @@ fn blend_premultiplied(
 fn pixel_offsets(data: &CGBitmapContextData) -> (usize, usize, usize, Option<usize>) {
     match data.color_space {
         kCGColorSpaceGenericRGB => {
-            match data.alpha_info {
+            let (r, g, b, a) = match data.alpha_info {
                 kCGImageAlphaNone => (0, 1, 2, None),
                 kCGImageAlphaPremultipliedLast | kCGImageAlphaLast => (0, 1, 2, Some(3)),
                 kCGImageAlphaPremultipliedFirst | kCGImageAlphaFirst => (1, 2, 3, Some(0)),
@@ -331,6 +338,13 @@ fn pixel_offsets(data: &CGBitmapContextData) -> (usize, usize, usize, Option<usi
                 kCGImageAlphaNoneSkipFirst => (1, 2, 3, None),
                 kCGImageAlphaOnly => (0, 0, 0, Some(0)),
                 _ => unreachable!(), // checked by bytes_per_pixel
+            };
+            // Byte order reverses the entire four-byte pixel. For example,
+            // de Blob requests little-endian XRGB, stored as B, G, R, X.
+            if data.little_endian_32 {
+                (3 - r, 3 - g, 3 - b, a.map(|offset| 3 - offset))
+            } else {
+                (r, g, b, a)
             }
         }
         kCGColorSpaceGenericGray => {
@@ -604,6 +618,7 @@ fn test_iter_transformed_pixels() {
                 bytes_per_row: 3 * width,
                 color_space: "kCGColorSpaceGenericRGB",
                 alpha_info: 0,
+                little_endian_32: false,
             },
             rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
             alpha: 1.0,
@@ -767,7 +782,8 @@ mod snapshot_tests {
         CGBitmapContextData {
             data: Ptr::null(), data_is_owned: false, width, height,
             bits_per_component: 8, bytes_per_row: stride, color_space: space,
-            alpha_info: alpha,
+            alpha_info: alpha & kCGBitmapAlphaInfoMask,
+            little_endian_32: alpha & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
         }
     }
 
@@ -776,6 +792,19 @@ mod snapshot_tests {
         let data = bitmap(1, 2, 8, kCGColorSpaceGenericRGB, kCGImageAlphaPremultipliedFirst);
         let source = [128, 64, 32, 16, 9, 9, 9, 9, 255, 1, 2, 3, 8, 8, 8, 8];
         assert_eq!(bitmap_snapshot_rgba(&data, &source), [64, 32, 16, 128, 1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn little_endian_rgb_reverses_channels_and_preserves_padding() {
+        let info = kCGImageByteOrder32Little | kCGImageAlphaNoneSkipFirst;
+        assert_eq!(components_for_rgb(info), Ok(4));
+        let data = bitmap(1, 2, 5, kCGColorSpaceGenericRGB, info);
+        let source = [3, 2, 1, 0, 99, 6, 5, 4, 17, 88];
+        assert_eq!(bitmap_snapshot_rgba(&data, &source), [1, 2, 3, 255, 4, 5, 6, 255]);
+        let info = kCGImageByteOrder32Little | kCGImageAlphaPremultipliedLast;
+        let data = bitmap(1, 1, 4, kCGColorSpaceGenericRGB, info);
+        assert_eq!(bitmap_snapshot_rgba(&data, &[128, 1, 2, 3]), [3, 2, 1, 128]);
+        assert!(components_for_rgb(kCGImageByteOrder32Little | kCGImageAlphaNone).is_err());
     }
 
     #[test]
