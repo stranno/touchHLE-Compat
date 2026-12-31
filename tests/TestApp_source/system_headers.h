@@ -115,6 +115,22 @@ typedef enum {
 - (void)deleteCharactersInRange:(NSRange)range;
 @end
 
+@interface NSStream : NSObject
+- (void)open;
+- (void)close;
+- (NSUInteger)streamStatus;
+@end
+@interface NSInputStream : NSStream
++ (instancetype)inputStreamWithFileAtPath:(NSString *)path;
+- (BOOL)hasBytesAvailable;
+- (NSInteger)read:(unsigned char *)buffer maxLength:(NSUInteger)length;
+@end
+@interface NSOutputStream : NSStream
++ (instancetype)outputStreamToFileAtPath:(NSString *)path append:(BOOL)append;
+- (BOOL)hasSpaceAvailable;
+- (NSInteger)write:(const unsigned char *)buffer maxLength:(NSUInteger)length;
+@end
+
 @interface NSValue : NSObject
 @end
 
@@ -494,6 +510,8 @@ typedef enum {
 @end
 @class UIWindow;
 @interface UIView : UIResponder
++ (void)setAnimationsEnabled:(BOOL)enabled;
++ (BOOL)areAnimationsEnabled;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (CALayer *)layer;
 - (CGRect)bounds;

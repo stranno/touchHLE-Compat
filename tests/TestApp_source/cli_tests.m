@@ -6787,6 +6787,52 @@ cleanup:
 }
 
 // clang-format off
+#ifndef DEFINE_ME_WHEN_BUILDING_ON_MACOS
+static int test_view_animation_switch(void) {
+  BOOL initial = [UIView areAnimationsEnabled];
+  [UIView setAnimationsEnabled:NO];
+  BOOL disabled = ![UIView areAnimationsEnabled];
+  [UIView setAnimationsEnabled:initial];
+  return initial && disabled && [UIView areAnimationsEnabled] ? 0 : -1;
+}
+
+static int test_file_streams(void) {
+  char name[1024];
+  int len = snprintf(name, sizeof(name), "%s/tmp/stream-test", getenv("HOME"));
+  if (len <= 0 || (size_t)len >= sizeof(name))
+    return -1;
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSString *path = [NSString stringWithUTF8String:name];
+  const unsigned char data[] = {42, 0, 7};
+  unsigned char result[5] = {0};
+  int status = -2;
+  for (int i = 0; i < 3; i++) {
+    NSOutputStream *out = [NSOutputStream outputStreamToFileAtPath:path
+                                                          append:i == 2];
+    [out open];
+    if (![out hasSpaceAvailable] || [out write:data maxLength:3] != 3)
+      goto done;
+    [out close];
+  }
+  NSInputStream *in = [NSInputStream inputStreamWithFileAtPath:path];
+  if ([in streamStatus] != 0)
+    goto done;
+  [in open];
+  if (![in hasBytesAvailable] || [in read:result maxLength:3] != 3 ||
+      memcmp(result, data, 3) || [in read:result maxLength:5] != 3 ||
+      memcmp(result, data, 3) || [in hasBytesAvailable] ||
+      [in read:result maxLength:1] != 0 || [in streamStatus] != 5)
+    goto done;
+  [in close];
+  if ([in streamStatus] == 6)
+    status = 0;
+done:
+  [pool drain];
+  unlink(name);
+  return status;
+}
+#endif
+
 #define FUNC_DEF(func)                                                         \
   { &func, #func }
 struct {
@@ -6796,6 +6842,8 @@ struct {
 #ifndef DEFINE_ME_WHEN_BUILDING_ON_MACOS
     // below tests are failing on macOS,
     // so we skip them
+    FUNC_DEF(test_view_animation_switch),
+    FUNC_DEF(test_file_streams),
     FUNC_DEF(test_getcwd_chdir),
     FUNC_DEF(test_synchronized),
     FUNC_DEF(test_read_directory_as_fd),
