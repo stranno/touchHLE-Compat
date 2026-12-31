@@ -82,5 +82,7 @@ needs no bundle override and leaves wide string conversions alone.
   tests with missing SDK declarations. No compiler flags were committed.
 - Host library tests passed 72/73. The known duplicate export of
   __Block_object_dispose still fails no_duplicate_functions.
-- On devices, check 1.0 startup and listen for stage start, siren and
-  pellet sounds in both builds. Later stages remain unverified.
+- On Android, the tester reported normal game audio and confirmed all
+  three control schemes (D-pad, swipe and accelerometer). The report did
+  not distinguish between the two game versions. Later stages and a
+  Windows gameplay retest remain unverified.
