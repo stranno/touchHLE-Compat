@@ -13,7 +13,6 @@ use crate::libc::errno::{set_errno, EILSEQ, EIO, EOVERFLOW};
 use crate::libc::posix_io::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
 use crate::libc::stdio::{fwrite, getc, ungetc, EOF, FILE};
 use crate::libc::stdlib::{atof_inner_generic, str_to_int_inner_generic};
-use crate::libc::string::strlen;
 use crate::libc::wchar::wchar_t;
 use crate::mem::{guest_size_of, ConstPtr, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr};
 use crate::objc::{id, msg, nil};
@@ -238,32 +237,31 @@ fn printf_inner_impl<const NS_LOG: bool, F: Fn(&Mem, GuestUSize) -> u8>(
                 } else {
                     assert!(length_modifier.is_none()); // TODO
                     let c_string: ConstPtr<u8> = args.next(env);
-                    assert!(pad_char == ' '); // TODO
-                    if !c_string.is_null() {
-                        if wide_format && crate::diagnostics::enabled() && precision.is_none() {
+                    assert!(pad_char == ' ');
+                    // Narrow %s measures both precision and field width in bytes.
+                    // A precision-limited input (e.g. a four-byte audio format
+                    // code) need not have a terminating NUL. Never scan past it.
+                    let bytes = if c_string.is_null() {
+                        &b"(null)"[..precision.unwrap_or(6).min(6)]
+                    } else if let Some(limit) = precision {
+                        let mut len = 0;
+                        while (len as usize) < limit && env.mem.read(c_string + len) != 0 {
+                            len += 1;
+                        }
+                        env.mem.bytes_at(c_string, len)
+                    } else {
+                        if wide_format && crate::diagnostics::enabled() {
                             note_possible_wide_argument(env, c_string);
                         }
-                        if let Some(precision) = precision {
-                            assert!(!left_justified);
-                            let str_len = strlen(env, c_string);
-                            res.extend_from_slice(
-                                env.mem.bytes_at(c_string, str_len.min(precision as _)),
-                            )
-                        } else if pad_width > 0 {
-                            let pad_width = pad_width as usize;
-                            let str = env.mem.cstr_at_utf8(c_string).unwrap();
-                            if left_justified {
-                                write!(&mut res, "{str:<pad_width$}").unwrap();
-                            } else {
-                                write!(&mut res, "{str:>pad_width$}").unwrap();
-                            }
-                        } else {
-                            res.extend_from_slice(env.mem.cstr_at(c_string));
-                        }
-                    } else {
-                        assert!(!left_justified);
-                        assert!(precision.is_none());
-                        res.extend_from_slice("(null)".as_bytes());
+                        env.mem.cstr_at(c_string)
+                    };
+                    let padding = (pad_width as usize).saturating_sub(bytes.len());
+                    if !left_justified {
+                        res.resize(res.len() + padding, b' ');
+                    }
+                    res.extend_from_slice(bytes);
+                    if left_justified {
+                        res.resize(res.len() + padding, b' ');
                     }
                 }
             }

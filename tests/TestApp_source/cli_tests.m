@@ -143,6 +143,15 @@ int test_vsnprintf() {
     return -1;
   }
   free(str);
+  // Ms. PAC-MAN prints a fixed-width audio format code without a NUL.
+  const char fourcc[4] = {'l', 'p', 'c', 'm'};
+  str = str_format("'%-4.4s'|%-5.3s|%5.3s|%2.0s|%2.4s", fourcc, "abcdef",
+                   "a", "ignored", fourcc);
+  if (strcmp(str, "'lpcm'|abc  |    a|  |lpcm") != 0) {
+    free(str);
+    return -100;
+  }
+  free(str);
   // Test %s NULL
   str = str_format("%s", NULL);
   if (strcmp(str, "(null)") != 0) {
