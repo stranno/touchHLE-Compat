@@ -93,5 +93,5 @@ suppress feedback. If the line is absent, check the build and in-game event.
 The updated ARM test app passed 114/114 headless and in windowed Linux
 tests. A temporary SDL virtual controller recorded 32768 on each motor
 with vibration enabled and no rumble callback with --no-vibration. The
-test also passed with no controller attached. A physical Windows controller
-check is still pending.
+test also passed with no controller attached. On Windows 11, the tester confirmed
+physical vibration with an Xbox Series X controller.

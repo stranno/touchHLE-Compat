@@ -114,6 +114,8 @@ motor 1 and power 255. Look for "controller pulse requested" on Windows
 or "Android pulse requested" on Android. A successful request alone cannot
 confirm that the hardware moved. Check a jump and a fall on a real device.
 
+- On Windows 11, the tester confirmed physical rumble with an Xbox
+  Series X controller. The game version and tuning values were unspecified.
 - A Linux test build with a temporary SDL virtual controller recorded
   nine low-frequency pulses at 65535, each followed by a return to zero.
   The virtual device is excluded from distributed builds.
