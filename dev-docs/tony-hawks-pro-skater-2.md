@@ -151,7 +151,13 @@ at `91d9b0c7`. The two tested packages report CFBundleVersion 1.02 and
 
 ### Adjusting the feel
 
-Use a single entry in touchHLE_options.txt. For example:
+On Android, we recommend starting with 3× duration and 1.5× intensity.
+In a comparison with the default multipliers on one phone, the tester
+preferred this setting and particularly liked the feedback during grinds.
+Other combinations were not tested on that device.
+
+Use a single entry in `touchHLE_options.txt` and keep any other options
+for the game on the same line.
 
 ```text
 com.activision.thps2: --thps2-rumble --thps2-rumble-scale=3 --thps2-rumble-intensity=1.5
