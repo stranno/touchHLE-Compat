@@ -1,0 +1,25 @@
+name: Verify and attach Bejeweled 2 build
+on:
+  push:
+    branches: [publish-bejeweled-fa78ec1d]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify tested artifacts and upload to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh api repos/{owner}/{repo}/actions/artifacts/18328932695/zip > touchHLE-Compat-Windows-x64.zip
+          gh api repos/{owner}/{repo}/actions/artifacts/18328133378/zip > android.zip
+          echo '15aa63a3c7c161ae763ac5aa8e23d6f435e3b520d8a309c6247bd0726e9db263  touchHLE-Compat-Windows-x64.zip' | sha256sum -c
+          echo '8db300aa43f6970c6e6a969c2111596bfeabff6f7f0452f3321da37ddc8cbee1  android.zip' | sha256sum -c
+          unzip android.zip touchHLE-Compat-Android-arm64.apk
+          gh api 'repos/{owner}/{repo}/contents/LICENSE.binary?ref=fa78ec1de739c1afff0418a9e746b6fd73911208' -H 'Accept: application/vnd.github.raw+json' > LICENSE.binary
+          gh release view bejeweled-2-fa78ec1d --json isDraft --jq .isDraft | grep -x true
+          gh release upload bejeweled-2-fa78ec1d LICENSE.binary touchHLE-Compat-Windows-x64.zip touchHLE-Compat-Android-arm64.apk
