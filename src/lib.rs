@@ -308,8 +308,9 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         path: P,
         options: &mut options::Options,
         app_id: &str,
+        version: &str,
     ) -> Result<(), String> {
-        match options::get_options_from_file(file, app_id) {
+        match options::get_options_from_file(file, app_id, version) {
             Ok(Some(options_string)) => {
                 echo!(
                     "Using options from {} for this app: {}",
@@ -335,12 +336,24 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
     }
     let default_options_path = paths::DEFAULT_OPTIONS_FILE;
     match paths::ResourceFile::open(default_options_path) {
-        Ok(mut file) => apply_options(file.get(), default_options_path, &mut options, app_id)?,
+        Ok(mut file) => apply_options(
+            file.get(),
+            default_options_path,
+            &mut options,
+            app_id,
+            bundle.bundle_version(),
+        )?,
         Err(err) => echo!("Warning: Could not open {}: {}", default_options_path, err),
     }
     let user_options_path = paths::user_data_base_path().join(paths::USER_OPTIONS_FILE);
     match std::fs::File::open(&user_options_path) {
-        Ok(file) => apply_options(file, user_options_path.display(), &mut options, app_id)?,
+        Ok(file) => apply_options(
+            file,
+            user_options_path.display(),
+            &mut options,
+            app_id,
+            bundle.bundle_version(),
+        )?,
         Err(err) => echo!(
             "Warning: Could not open {}: {}",
             user_options_path.display(),

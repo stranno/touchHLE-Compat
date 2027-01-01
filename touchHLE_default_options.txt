@@ -11,7 +11,8 @@
 # ---
 #
 # Each line in this file specifies options for an app; there should only be one
-# line per app. A line should consist of the identifier for an app, followed by
+# line per app or app@CFBundleVersion. First match wins.
+# A line should consist of the identifier for an app, followed by
 # a colon (:), followed by the options to apply. To find out an app's
 # identifier, you can run it in touchHLE and look at the “App bundle info”
 # output. To get a list of possible options, see OPTIONS_HELP.txt or run
@@ -271,3 +272,6 @@ com.gameloft.BubbleBash: --isolated-fullscreen
 
 # Platinum Sudoku: isolate Android drawing and orient the portrait intro.
 com.gameloft.PlatinumSudoku: --isolated-fullscreen --movie-rotation=90 --movie-rotation-file=Splash.mp4
+
+# Moonlight Mahjong 1.3 draws a landscape board. Later versions start in portrait.
+com.midnightmartian.moonlightmahjong@1.3: --landscape-right

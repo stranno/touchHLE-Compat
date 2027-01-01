@@ -446,7 +446,7 @@ mod tests {
         ] {
             let mut options = Options::default();
             assert!(!options.legacy_movie_late_stop);
-            let args = get_options_from_file(&profiles[..], app).unwrap().unwrap();
+            let args = get_options_from_file(&profiles[..], app, "").unwrap().unwrap();
             for arg in args.split_whitespace() {
                 assert!(options.parse_argument(arg).unwrap());
             }

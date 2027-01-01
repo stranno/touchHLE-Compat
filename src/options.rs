@@ -151,7 +151,9 @@ impl Options {
     /// option was not recognized.
     pub fn parse_argument(&mut self, arg: &str) -> Result<bool, String> {
         fn rumble_multiplier(value: &str) -> Result<f32, String> {
-            value.parse::<f32>().ok()
+            value
+                .parse::<f32>()
+                .ok()
                 .filter(|v| (0.1..=4.0).contains(v))
                 .ok_or_else(|| format!("Expected a rumble multiplier from 0.1 to 4.0, got {value}"))
         }
@@ -407,7 +409,11 @@ impl Options {
 /// Returns [Ok] if there is no error when reading the file, otherwise [Err].
 /// The [Ok] value is a [Some] with the options if they could be found, or
 /// [None] if no options were found for this app.
-pub fn get_options_from_file<F: Read>(file: F, app_id: &str) -> Result<Option<String>, String> {
+pub fn get_options_from_file<F: Read>(
+    file: F,
+    app_id: &str,
+    version: &str,
+) -> Result<Option<String>, String> {
     let file = BufReader::new(file);
     for (line_no, line) in BufRead::lines(file).enumerate() {
         // Line numbering usually starts from 1
@@ -431,7 +437,8 @@ pub fn get_options_from_file<F: Read>(file: F, app_id: &str) -> Result<Option<St
         let (line_app_id, line_options) = line.split_once(':').ok_or_else(|| format!("Line {line_no} is not a comment and is missing a colon (:) to separate the app ID from the options"))?;
         let line_app_id = line_app_id.trim();
 
-        if line_app_id != app_id {
+        // Keep first-match semantics. Put version overrides before a general entry.
+        if line_app_id != app_id && line_app_id.split_once('@') != Some((app_id, version)) {
             continue;
         }
 
@@ -489,5 +496,18 @@ mod presentation_tests {
         assert!(!options.frame_generation && !options.print_distinct_fps);
         assert!(options.parse_argument("--print-distinct-fps").unwrap());
         assert!(options.print_distinct_fps && !options.frame_generation);
+    }
+}
+
+#[test]
+fn versioned_profiles_match_exactly() {
+    let profiles = b"game@1.3: --landscape-right\ngame: --auto-orientation\n";
+    for (version, expected) in [("1.3", "--landscape-right"), ("1.30", "--auto-orientation")] {
+        assert_eq!(
+            get_options_from_file(&profiles[..], "game", version)
+                .unwrap()
+                .as_deref(),
+            Some(expected)
+        );
     }
 }
