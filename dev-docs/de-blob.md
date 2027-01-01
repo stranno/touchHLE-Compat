@@ -70,3 +70,51 @@ the same sequence in all three packages as each missing feature was added.
   export still fails no_duplicate_functions.
 - On devices, check the loading sequence, sound, touch and tilt controls,
   color changes and progress after Training. Full progression is untested.
+
+## Legacy keypad cheats
+
+All three builds retain a working numeric parser. In 1.0.3 and 1.0.4,
+`_checkCheat` and `cheat` start at guest addresses 0x505d8 and 0x52c44.
+In 1.0.8 they start at 0x50e04 and 0x53470. `initCheats` reads
+`Enable-Cheats` from the MIDlet properties. The game checks `useCheats`
+before applying the gameplay codes and stores a separate `cheatsUsed`
+flag in its options.
+
+The original parser clears its buffer on `*`, shifts in one four-bit
+digit at a time and submits on `#`. For example, `*8653#` corresponds to
+UNLK on a telephone keypad. The iOS touch path sends coordinates to
+`_setPointer`. No built-in way to send this keypad sequence was found.
+These codes are not touchHLE keyboard shortcuts.
+
+| Sequence | Effect | Evidence |
+| --- | --- | --- |
+| `*8653#` | Unlock all 16 blocks in both Revolution and Free Splash | Tested in both modes across two builds |
+| `*4483#` | Add 20,000 points | Tested in Free Splash |
+| `*2258#` | Collect a blue bot | Tested in Free Splash |
+| `*3948#` | Mark the block complete | Tested in Free Splash |
+| `*2733#`, `*2935#` | Collect a bot of color index 2 or 4, likely red or yellow | Code inspection |
+| `*5639#` | Set the remaining time to five seconds | Code inspection |
+| `*8463#` | Set the timer from a level database value multiplied by 10,000 ms | Code inspection |
+| `*6837#` | Clear the completion flag and request the same in-game exit as 3948 | Code inspection |
+| `*7246#` | Set the painted building tile count to the total | Code inspection |
+| `*7373#` | Set Blob's size to 0 and color index to 7 | Code inspection |
+| `*8767#` | Award the selected trophy | Code inspection |
+| `*6674#` | Set the messageWaiting flag | Code inspection |
+
+The parser also dispatches test mode (878), string checks (787) and
+bitmap font checks (368). A test of 878 through synthetic key presses
+ended in an Objective-C assertion. The cause remains unclear.
+
+Local diagnostic copies routed a narrow touch strip to `_keyPressed`
+(1.0.3) or `_checkCheat` (1.0.8). The parser, cheat handlers and save
+logic stayed intact. The probes reached Free Splash block 16 on 1.0.3
+and the Revolution block 16 selector on 1.0.8. No input modification
+is included in the emulator. Keep test saves separate from real progress.
+
+Changing the volume after unlocking produced a 327-byte options save.
+On restart it still led to Training. The game serializes the two sets of
+16 unlock flags only when `gameExists` is set. Completing Free Splash
+block 16 with the diagnostic 1.0.3 copy produced a 405-byte
+`Documents/blobgd.rs`. A fresh process running the unmodified 1.0.8 IPA
+loaded that save and offered block 16 in both modes. It includes a test
+record and the cheats flag. Use a separate sandbox for progression tests.
