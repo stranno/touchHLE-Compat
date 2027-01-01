@@ -17,6 +17,7 @@ pub mod ca_transaction;
 
 mod animation;
 mod composition;
+mod frame_generation;
 
 pub use composition::recomposite_if_necessary;
 pub(crate) use composition::present_shared_renderbuffer;
@@ -53,6 +54,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 pub struct State {
     ca_media_timing_function: ca_media_timing_function::State,
     composition: composition::State,
+    pub(crate) output: crate::gles::present::OutputCounter,
 }
 
 #[derive(Default)]

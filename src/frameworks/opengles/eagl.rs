@@ -851,6 +851,10 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     // Draw the quad
     present_frame(gles, viewport, rotation_matrix, virtual_cursor_visible_at);
 
+    if env.options.print_distinct_fps {
+        env.framework_state.core_animation.output.sample(gles, viewport);
+    }
+
     // Clean up the texture
     gles.DeleteTextures(1, &texture);
 

@@ -107,3 +107,92 @@ pub unsafe fn present_frame(
         gles.DrawArrays(gles11::TRIANGLES, 0, 6);
     }
 }
+
+/// Optional diagnostic shared by the direct, isolated and composed paths.
+/// Compare the host viewport after drawing, before swapping buffers.
+#[derive(Default)]
+pub(crate) struct OutputCounter {
+    size: (u32, u32),
+    previous: Vec<u8>,
+    current: Vec<u8>,
+    start: Option<Instant>,
+    changes: u32,
+}
+
+impl OutputCounter {
+    /// The caller must have the window framebuffer bound for reading.
+    pub(crate) unsafe fn sample(&mut self, gl: &mut dyn GLES, (x, y, w, h): (u32, u32, u32, u32)) {
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 4096 * 2160 {
+            log_once!("Output FPS sampling requires a nonempty viewport up to 4096x2160 pixels");
+            *self = Self::default();
+            return;
+        }
+        self.current.resize(w as usize * h as usize * 4, 0);
+        // Direct presentation borrows the guest context. Restore its row alignment.
+        let mut alignment = 4;
+        gl.GetIntegerv(gles11::PACK_ALIGNMENT, &mut alignment);
+        gl.PixelStorei(gles11::PACK_ALIGNMENT, 4);
+        gl.ReadPixels(
+            x as _,
+            y as _,
+            w as _,
+            h as _,
+            gles11::RGBA,
+            gles11::UNSIGNED_BYTE,
+            self.current.as_mut_ptr().cast(),
+        );
+        gl.PixelStorei(gles11::PACK_ALIGNMENT, alignment);
+        self.record((w, h), Instant::now());
+    }
+
+    fn record(&mut self, size: (u32, u32), now: Instant) {
+        if self.size != size {
+            self.size = size;
+            self.changes = 0;
+            self.start = Some(now);
+        } else if self
+            .current
+            .chunks_exact(4)
+            .zip(self.previous.chunks_exact(4))
+            .any(|(a, b)| a[..3] != b[..3])
+        {
+            self.changes += 1;
+        }
+        std::mem::swap(&mut self.current, &mut self.previous);
+        let seconds = now
+            .duration_since(*self.start.get_or_insert(now))
+            .as_secs_f32();
+        if seconds >= 1.0 {
+            echo!(
+                "touchHLE: Output RGB changes/s: {:.2}",
+                self.changes as f32 / seconds
+            );
+            self.changes = 0;
+            self.start = Some(now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_consecutive_visible_changes_count() {
+        let mut counter = OutputCounter::default();
+        let now = Instant::now();
+        for (r, alpha, changes) in [
+            (0, 255, 0),
+            (0, 0, 0),
+            (1, 255, 1),
+            (1, 255, 1),
+            (0, 255, 2),
+        ] {
+            counter.current = vec![r, 0, 0, alpha];
+            counter.record((1, 1), now);
+            assert_eq!(counter.changes, changes);
+        }
+        counter.current = vec![1; 8];
+        counter.record((2, 1), now);
+        assert_eq!(counter.changes, 0);
+    }
+}

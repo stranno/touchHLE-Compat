@@ -34,6 +34,7 @@ pub(super) struct State {
     retired_gpu_textures: Vec<GLuint>,
     recomposite_next: Option<Instant>,
     composing: bool,
+    generator: super::frame_generation::Generator,
     fps_counter: Option<FpsCounter>,
     misc_gl_objects: Option<MiscGlObjects>,
 }
@@ -90,15 +91,6 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         // No composition done, EAGLContext will present directly.
         log_dbg!("Using CAEAGLLayer fast path, skipping composition");
         return None;
-    }
-
-    if env.options.print_fps {
-        env.framework_state
-            .core_animation
-            .composition
-            .fps_counter
-            .get_or_insert_with(FpsCounter::start)
-            .count_frame(format_args!("Core Animation compositor"));
     }
 
     let now = Instant::now();
@@ -399,18 +391,44 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     // Present our rendered frame (bound to TEXTURE_2D). This copies it to the
     // default framebuffer (0) so we need to unbind our internal framebuffer.
     unsafe {
+        // The FBO is cleared on every pass. Only the presentation texture
+        // changes, never an app-owned surface or the next motion reference.
+        let replacement = if env.options.frame_generation {
+            env.framework_state.core_animation.composition.generator.process(
+                gles.as_mut(), fb_width, fb_height, env.options.print_fps,
+            )
+        } else {
+            None
+        };
         gles.BindTexture(gles11::TEXTURE_2D, texture);
         gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, 0);
+        if let Some(pixels) = replacement {
+            gles.TexSubImage2D(
+                gles11::TEXTURE_2D, 0, 0, 0, fb_width as _, fb_height as _,
+                gles11::RGBA, gles11::UNSIGNED_BYTE, pixels.as_ptr().cast(),
+            );
+        }
         present_frame(
             gles.as_mut(),
             present_frame_args.0,
             present_frame_args.1,
             present_frame_args.2,
         );
+        if env.options.print_distinct_fps {
+            env.framework_state.core_animation.output.sample(gles.as_mut(), present_frame_args.0);
+        }
     }
     std::mem::drop(gles);
     crate::diagnostics::time_end("composition_present_draw", present_start);
     window.swap_window();
+    if env.options.print_fps {
+        env.framework_state
+            .core_animation
+            .composition
+            .fps_counter
+            .get_or_insert_with(FpsCounter::start)
+            .count_frame(format_args!("Core Animation compositor"));
+    }
 
     animation_state.update_started_and_finished_animations(env);
 
@@ -941,6 +959,9 @@ pub(crate) fn present_shared_renderbuffer(
             gles.MatrixMode(gles11::MODELVIEW);
             gles.LoadIdentity();
             present_frame(gles.as_mut(), viewport, rotation, cursor);
+            if env.options.print_distinct_fps {
+                env.framework_state.core_animation.output.sample(gles.as_mut(), viewport);
+            }
         }
         drop(gles);
         window.swap_window();

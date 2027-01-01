@@ -55,6 +55,8 @@ pub struct Options {
     pub preferred_languages: Option<Vec<String>>,
     pub headless: bool,
     pub print_fps: bool,
+    pub print_distinct_fps: bool,
+    pub frame_generation: bool,
     pub compat_trace: bool,
     pub compat_trace_detailed: bool,
     pub legacy_ui_layout: bool,
@@ -109,6 +111,8 @@ impl Default for Options {
             preferred_languages: None,
             headless: false,
             print_fps: false,
+            print_distinct_fps: false,
+            frame_generation: false,
             compat_trace: false,
             compat_trace_detailed: true,
             legacy_ui_layout: false,
@@ -355,6 +359,13 @@ impl Options {
                 "270" => 270,
                 _ => return Err("--movie-rotation= must be 0, 90, 180 or 270".to_string()),
             };
+        } else if arg == "--frame-generation=2" {
+            self.frame_generation = true;
+        } else if arg == "--frame-generation=off" {
+            self.frame_generation = false;
+        } else if arg == "--print-distinct-fps" {
+            self.print_distinct_fps = true;
+            self.print_fps = true;
         } else if arg == "--print-fps" {
             self.print_fps = true;
         } else if let Some(value) = arg.strip_prefix("--fps-limit=") {
@@ -461,4 +472,22 @@ fn parse_dump_options(options: &str) -> Result<DumpingOptions, String> {
         }
     }
     Ok(dumping_options)
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_and_frame_generation_are_independent() {
+        let mut options = Options::default();
+        assert!(!options.frame_generation && !options.print_fps && !options.print_distinct_fps);
+        assert!(options.parse_argument("--frame-generation=2").unwrap());
+        assert!(options.frame_generation && !options.print_fps);
+        assert!(options.parse_argument("--frame-generation=off").unwrap());
+        assert!(options.parse_argument("--print-fps").unwrap());
+        assert!(!options.frame_generation && !options.print_distinct_fps);
+        assert!(options.parse_argument("--print-distinct-fps").unwrap());
+        assert!(options.print_distinct_fps && !options.frame_generation);
+    }
 }
