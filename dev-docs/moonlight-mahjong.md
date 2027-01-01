@@ -1,8 +1,8 @@
 # Moonlight Mahjong
 
 **Partial compatibility.** The three full builds below reach a playable board.
-Opening the gear still terminates emulation. Keep this limitation visible when
-testing or reporting compatibility.
+The gear opens Options and Back to Game resumes play. Some submenus still
+fail, including Layout in 2.0.1. See the device checks below.
 
 ## Builds examined
 
@@ -68,23 +68,66 @@ version. All three builds passed their welcome pages and removed a matching
 pair. In 1.3, Undo restored the pair and dragging moved the board. In 2.1.4
 the score changed from 0 to 10. These checks cover initial interaction only.
 
-The gear opens an options controller derived from UITableViewController.
-All three builds currently stop at class initialization. The 1.3 application
-uses section and row callbacks, custom cells and selection handlers for
-several screens, including layouts and controls. A placeholder class alone
-would leave those screens unusable. Table navigation needs a separate pass.
-
-The ARM TestApp passed 119 checks including array copying, lookup, sorting,
+The ARM TestApp passed 120 checks including array copying, lookup, sorting,
 scanner position, processor count and rounding. Rust tests cover both turn
 directions, a straight segment and version matching. 87 library tests passed.
 The remaining no_duplicate_functions test reports __Block_object_dispose,
 already exported by both src/libc/blocks.rs and src/objc.rs at 859daab3.
 
 On Windows and Android, check orientation, readable help, matching, dragging,
-two-finger controls where available and sound. Avoid the gear during gameplay
-tests. Level completion, persistence of an entire game and network features
+two-finger controls where available and sound. Level completion, persistence of an entire game and network features
 remain unverified. The 2.1.4 loader still warns about __dispatch_main_q and
 _kCFStreamPropertyShouldCloseNativeSocket.
+
+## Options and navigation
+
+The Android recording shows the same failure reproduced on Linux.
+At about two seconds, while the welcome page is still visible, touchHLE
+reports an unimplemented UITableViewController during class initialization.
+This happens before UIKit can even ask the app for the first row.
+
+The gear presents a modal navigation controller. Its root controller asks
+the game's data source for sections, headings, row counts, heights and
+cells. The game supplies its own labels, icons, thumbnails and callbacks.
+The emulator stores the section and row in NSIndexPath, distinguishes a
+drag from a tap and forwards selection to the delegate. Pushing a controller
+opens a submenu. Popping it exposes the previous table and refreshes the
+values. Back to Game dismisses the modal and returns to the existing board.
+
+* 1.3 draws the board in landscape but presents portrait-only options.
+  The presentation remembers the previous orientation for dismissal.
+  Game Type starts Bonjour discovery even for a solo player. The offline
+  browser reports no peers. Hosting and joining games are unsupported.
+* The 2.0.1 background picker uses single-line labels with automatic font
+  fitting. UILabel now uses the same fitting code as the earlier NSString
+  fix. The game receives the selected row and applies the background.
+* 2.1.4 asks its OpenGL view to update layout on return. UIView now runs
+  layout synchronously with a guard against recursive invalidation. UIKit
+  would normally defer and combine these requests.
+
+### Local smoke tests
+
+| Build | Checked with mouse input on Linux |
+| --- | --- |
+| 1.3 | Open Options, visit Game Type, return to landscape. Open Layout, inspect thumbnails, select Advancing Waves and reach the newly dealt board. |
+| 2.0.1 | Change Highlighting, return to Options, select Egg Nebula under Background, reopen Options and confirm the value. Scroll down to Other Settings. |
+| 2.1.4 | Open Options, enter Highlighting, go back and dismiss to the welcome page over the live board. |
+
+### Boundaries and device checks
+
+* **Avoid Layout on 2.0.1.** That screen allocates UISearchBar, which still
+  stops emulation. The 1.3 layout picker has no such dependency in this test.
+  The 2.1.4 picker has not been validated.
+* Rows are built eagerly without recycling. All taps in a cell currently
+  go to the row. Embedded switches, sliders and text fields therefore cannot
+  be assumed to work. Full editing, search, animations and system styling
+  are incomplete. Long navigation titles may be clipped.
+* On Windows and Android, open the gear while the welcome page is visible.
+  Use Back to Game, finish the tutorial, make a match and reopen Options.
+  Verify the same board remains after dismissal. On 1.3 also check that the
+  device returns to the correct orientation. No special flags are required.
+* The ARM test reloads a two-section table twice and checks the subview count,
+  hit testing inside and outside rows, and lookup by section and row.
 
 ## Switching builds
 
