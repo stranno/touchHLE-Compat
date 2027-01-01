@@ -1349,6 +1349,9 @@ impl Environment {
                 }
             };
 
+            // Text fields switch to the parent stack to open/close the SDL
+            // keyboard. The picker has now yielded back to that stack too.
+            self.window.as_mut().unwrap().on_main_stack = true;
             self.window
                 .as_mut()
                 .unwrap()
