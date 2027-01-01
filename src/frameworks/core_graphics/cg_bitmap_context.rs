@@ -496,6 +496,60 @@ impl CGBitmapContextDrawer<'_> {
         }
     }
 
+    /// Return the row order (true for flipped) only for an exact, packed
+    /// RGBA backing store. Partial draws and other transforms need clipping.
+    fn full_rgba_rect(&self, rect: CGRect) -> Option<bool> {
+        let data = &self.bitmap_info;
+        if data.color_space != kCGColorSpaceGenericRGB
+            || data.alpha_info != kCGImageAlphaPremultipliedLast
+            || data.little_endian_32
+            || data.bits_per_component != 8
+            || data.width == 0
+            || data.height == 0
+            || data.width.checked_mul(4) != Some(data.bytes_per_row)
+            || rect.origin.x != 0.0
+            || rect.size.width != data.width as f32
+            || rect.size.height != data.height as f32
+        {
+            return None;
+        }
+        if self.transform.is_identity() && rect.origin.y == 0.0 {
+            Some(false)
+        } else if self.transform == CGAffineTransformIdentity.scale(1.0, -1.0)
+            && rect.origin.y == -rect.size.height
+        {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// An opaque 1:1 source replaces every destination pixel under normal
+    /// blending. Preserve the encoded bytes without a lossy gamma round trip.
+    fn copy_opaque_frame(&mut self, rect: CGRect, image: &Image) -> bool {
+        if self.alpha != 1.0 || self.blend_mode != kCGBlendModeNormal
+            || image.dimensions() != (self.width(), self.height())
+        {
+            return false;
+        }
+        let Some(flipped) = self.full_rgba_rect(rect) else {
+            return false;
+        };
+        let src = image.pixels();
+        if !src.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+            return false;
+        }
+        if flipped {
+            let stride = self.bitmap_info.bytes_per_row as usize;
+            for (dst, row) in self.pixels.chunks_exact_mut(stride).zip(src.rchunks_exact(stride)) {
+                dst.copy_from_slice(row);
+            }
+        } else {
+            self.pixels.copy_from_slice(src);
+        }
+        true
+    }
+
     pub fn width(&self) -> GuestUSize {
         self.bitmap_info.width
     }
@@ -699,6 +753,10 @@ fn test_iter_transformed_pixels() {
 /// `CGContextClearRect` (`clear` == [true]) for `CGBitmapContext`.
 pub(super) fn fill_rect(env: &mut Environment, context: CGContextRef, rect: CGRect, clear: bool) {
     let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
+    if clear && drawer.full_rgba_rect(rect) == Some(false) {
+        drawer.pixels.fill(0);
+        return;
+    }
     let color = if clear {
         (0.0, 0.0, 0.0, 0.0)
     } else {
@@ -739,6 +797,10 @@ pub(super) fn draw_image(
     //  &drawer.pixels
     //);
 
+    if drawer.copy_opaque_frame(rect, image) {
+        return;
+    }
+
     let (image_width, image_height) = image.dimensions();
 
     // TODO: non-nearest-neighbour filtering? (what does CG actually do?)
@@ -775,6 +837,40 @@ pub fn get_data(objc: &ObjC, context: CGContextRef) -> (GuestUSize, GuestUSize, 
 
 #[cfg(test)]
 mod snapshot_tests {
+    #[test]
+    fn opaque_frames_respect_orientation_and_reject_blending() {
+        let mut pixels = [0; 8];
+        let mut drawer = CGBitmapContextDrawer {
+            bitmap_info: bitmap(1, 2, 4, kCGColorSpaceGenericRGB, kCGImageAlphaPremultipliedLast),
+            rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
+            alpha: 1.0,
+            blend_mode: kCGBlendModeNormal,
+            transform: CGAffineTransformIdentity,
+            pixels: &mut pixels,
+        };
+        let mut rect = CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: super::super::CGSize { width: 1.0, height: 2.0 },
+        };
+        let frame = Image::from_pixel_vec(vec![1, 2, 3, 255, 4, 5, 6, 255], (1, 2));
+        assert!(drawer.copy_opaque_frame(rect, &frame));
+        assert_eq!(drawer.pixels, frame.pixels());
+        rect.origin.y = -2.0;
+        assert!(!drawer.copy_opaque_frame(rect, &frame));
+        drawer.transform = CGAffineTransformIdentity.scale(1.0, -1.0);
+        assert!(drawer.copy_opaque_frame(rect, &frame));
+        assert_eq!(drawer.pixels, &[4, 5, 6, 255, 1, 2, 3, 255]);
+
+        let translucent = Image::from_pixel_vec(vec![1, 2, 3, 255, 4, 5, 6, 254], (1, 2));
+        assert!(!drawer.copy_opaque_frame(rect, &translucent));
+        drawer.alpha = 0.5;
+        assert!(!drawer.copy_opaque_frame(rect, &frame));
+        drawer.alpha = 1.0;
+        drawer.bitmap_info.bytes_per_row = 8;
+        assert!(!drawer.copy_opaque_frame(rect, &frame));
+        assert_eq!(drawer.pixels, &[4, 5, 6, 255, 1, 2, 3, 255]);
+    }
+
     use super::*;
 
     fn bitmap(width: u32, height: u32, stride: u32, space: &'static str,
