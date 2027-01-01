@@ -93,6 +93,7 @@ pub(super) struct UIViewHostObject {
     user_interaction_enabled: bool,
     multiple_touch_enabled: bool,
     laying_out: bool,
+    autoresizing_mask: NSUInteger,
 }
 impl HostObject for UIViewHostObject {}
 impl Default for UIViewHostObject {
@@ -109,6 +110,7 @@ impl Default for UIViewHostObject {
             user_interaction_enabled: true,
             multiple_touch_enabled: false,
             laying_out: false,
+            autoresizing_mask: 0,
         }
     }
 }
@@ -751,6 +753,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let UIViewHostObject {
         laying_out: _,
+        autoresizing_mask: _,
         layer,
         superview,
         subviews,
@@ -1027,7 +1030,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setAutoresizingMask:(NSUInteger)mask {
-    todo_objc_setter!(this, mask);
+    env.objc.borrow_mut::<UIViewHostObject>(this).autoresizing_mask=mask;
+}
+- (NSUInteger)autoresizingMask {
+    env.objc.borrow::<UIViewHostObject>(this).autoresizing_mask
 }
 - (())setAutoresizesSubviews:(bool)enabled {
     todo_objc_setter!(this, enabled);

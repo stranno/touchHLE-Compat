@@ -43,6 +43,8 @@ struct Item {
 impl HostObject for Item {}
 #[derive(Default)]
 struct Button {
+    disabled: bool,
+    custom: id,
     title: id,
     target: id,
     action: Option<SEL>,
@@ -202,6 +204,22 @@ fn reload(env: &mut Environment, table: id) {
     () = msg![env; table setContentSize:size];
     env.objc.borrow_mut::<Table>(table).loading = false;
 }
+#[derive(Default)]
+struct Toolbar {
+    superclass: UIViewHostObject,
+    items: id,
+    buttons: Vec<id>,
+}
+impl_HostObject_with_superclass!(Toolbar);
+#[derive(Default)]
+struct Search {
+    superclass: UIViewHostObject,
+    field: id,
+    delegate: id,
+    cancel: id,
+}
+impl_HostObject_with_superclass!(Search);
+
 pub const CLASSES: ClassExports = objc_classes! {
 (env, this, _cmd);
 @implementation UITableViewController: UIViewController
@@ -529,6 +547,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             2 => "Edit",
             3 => "Save",
             4 => "+",
+            13 => "Refresh",
+            14 => "Stop",
             _ => "...",
         },
     );
@@ -537,11 +557,21 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithTitle:(id)title style:(NSInteger)_style target:(id)target action:(SEL)action {
     retain(env, title);
     *env.objc.borrow_mut::<Button>(this) = Button {
+        disabled: false,
+        custom: nil,
         title,
         target,
         action: Some(action),
     };
     this
+}
+- (id)initWithCustomView:(id)view {
+    retain(env, view);
+    env.objc.borrow_mut::<Button>(this).custom = view;
+    this
+}
+- (id)customView {
+    env.objc.borrow::<Button>(this).custom
 }
 - (id)initWithImage:(id)_image style:(NSInteger)style target:(id)target action:(SEL)action {
     let title = get_static_str(env, "...");
@@ -552,10 +582,248 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())dealloc {
     let title = env.objc.borrow::<Button>(this).title;
+    let custom = env.objc.borrow::<Button>(this).custom;
+    release(env, custom);
     release(env, title);
     env.objc.dealloc_object(this, &mut env.mem);
 }
+- (())setEnabled:(bool)value {
+    env.objc.borrow_mut::<Button>(this).disabled = !value;
+}
+- (bool)isEnabled {
+    !env.objc.borrow::<Button>(this).disabled
+}
 @end
+
+@implementation UIToolbar: UIView
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc
+        .alloc_object(this, Box::<Toolbar>::default(), &mut env.mem)
+}
+- (())setBarStyle:(NSInteger)style {
+    let color: id = if style == 0 {
+        msg_class![env; UIColor lightGrayColor]
+    } else {
+        msg_class![env; UIColor darkGrayColor]
+    };
+    () = msg![env; this setBackgroundColor:color];
+}
+- (())sizeToFit {
+    let mut frame: CGRect = msg![env; this frame];
+    frame.size.height = 44.;
+    if frame.size.width <= 0. {
+        frame.size.width = 320.;
+    }
+    () = msg![env; this setFrame:frame];
+}
+- (id)items {
+    env.objc.borrow::<Toolbar>(this).items
+}
+- (())setItems:(id)items animated:(bool)_animated {
+    () = msg![env; this setItems:items];
+}
+- (())setItems:(id)items {
+    retain(env, items);
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<Toolbar>(this).items, items);
+    release(env, old);
+    () = msg![env; this layoutSubviews];
+}
+- (())layoutSubviews {
+    let toolbar = env.objc.borrow_mut::<Toolbar>(this);
+    let old = std::mem::take(&mut toolbar.buttons);
+    let items = toolbar.items;
+    for b in old {
+        () = msg![env; b removeFromSuperview];
+    }
+    if items == nil {
+        return;
+    }
+    let count: u32 = msg![env; items count];
+    let bounds: CGRect = msg![env; this bounds];
+    let mut slots = Vec::new();
+    for i in 0..count {
+        let item: id = msg![env; items objectAtIndex:i];
+        let b = env.objc.borrow::<Button>(item);
+        if b.custom != nil || b.target != nil {
+            slots.push(item);
+        }
+    }
+    let w = bounds.size.width / slots.len().max(1) as f32;
+    for (index, item) in slots.into_iter().enumerate() {
+        let Button {
+            title,
+            target,
+            action,
+            disabled,
+            custom,
+        } = *env.objc.borrow::<Button>(item);
+        if custom != nil {
+            let mut frame: CGRect = msg![env; custom frame];
+            frame.origin.x = w * (index as f32 + 0.5) - frame.size.width / 2.;
+            frame.origin.y = (bounds.size.height - frame.size.height) / 2.;
+            () = msg![env; custom setFrame:frame];
+            () = msg![env; this addSubview:custom];
+            env.objc.borrow_mut::<Toolbar>(this).buttons.push(custom);
+            continue;
+        }
+        if target == nil {
+            continue;
+        }
+        let Some(action) = action else { continue };
+        let b: id = msg_class![env; UIButton buttonWithType:1i32];
+        let frame = rect(w * index as f32 + 2., 5., (w - 4.).max(1.), 34.);
+        () = msg![env; b setFrame:frame];
+        let title = match action.as_str(&env.mem) {
+            "goBack" => get_static_str(env, "<"),
+            "goForward" => get_static_str(env, ">"),
+            "reload" => get_static_str(env, "Reload"),
+            _ => title,
+        };
+        () = msg![env; b setTitle:title forState:0u32];
+        () = msg![env; b setEnabled:(!disabled)];
+        () = msg![env; b addTarget:target action:action forControlEvents:64u32];
+        () = msg![env; this addSubview:b];
+        env.objc.borrow_mut::<Toolbar>(this).buttons.push(b);
+    }
+}
+- (())dealloc {
+    let items = env.objc.borrow::<Toolbar>(this).items;
+    release(env, items);
+    msg_super![env; this dealloc]
+}
+@end
+
+@implementation UISearchBar: UIView
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc
+        .alloc_object(this, Box::<Search>::default(), &mut env.mem)
+}
+- (id)initWithFrame:(CGRect)frame {
+    let this: id = msg_super![env; this initWithFrame:frame];
+    let bg: id = msg_class![env; UIColor lightGrayColor];
+    () = msg![env; this setBackgroundColor:bg];
+    let field: id = msg_class![env; UITextField alloc];
+    let field: id = msg![env; field initWithFrame:frame];
+    () = msg![env; field setDelegate:this];
+    let action = env
+        .objc
+        .register_host_selector("_touchHLE_searchChanged:".to_owned(), &mut env.mem);
+    () = msg![env; field addTarget:this action:action forControlEvents:(1u32<<17)];
+    let cancel: id = msg_class![env; UIButton buttonWithType:1i32];
+    let title = get_static_str(env, "Cancel");
+    () = msg![env; cancel setTitle:title forState:0u32];
+    let action = env
+        .objc
+        .register_host_selector("_touchHLE_cancelSearch:".to_owned(), &mut env.mem);
+    () = msg![env; cancel addTarget:this action:action forControlEvents:64u32];
+    () = msg![env; cancel setHidden:true];
+    () = msg![env; this addSubview:cancel];
+    env.objc.borrow_mut::<Search>(this).cancel = cancel;
+    let white: id = msg_class![env; UIColor whiteColor];
+    () = msg![env; field setBackgroundColor:white];
+    () = msg![env; this addSubview:field];
+    env.objc.borrow_mut::<Search>(this).field = field;
+    release(env, field);
+    () = msg![env; this layoutSubviews];
+    this
+}
+- (())sizeToFit {
+    let mut frame: CGRect = msg![env; this frame];
+    frame.size.height = 44.;
+    if frame.size.width <= 0. {
+        frame.size.width = 320.;
+    }
+    () = msg![env; this setFrame:frame];
+    () = msg![env; this layoutSubviews];
+}
+- (())layoutSubviews {
+    let bounds: CGRect = msg![env; this bounds];
+    let field = env.objc.borrow::<Search>(this).field;
+    let cancel = env.objc.borrow::<Search>(this).cancel;
+    if cancel == nil {
+        return;
+    }
+    let hidden: bool = msg![env; cancel isHidden];
+    let frame = rect(bounds.size.width - 74., 5., 70., 34.);
+    () = msg![env; cancel setFrame:frame];
+    let width = if hidden {
+        bounds.size.width - 12.
+    } else {
+        bounds.size.width - 84.
+    };
+    let frame = rect(6., 5., width.max(1.), 34.);
+    () = msg![env; field setFrame:frame];
+    () = msg![env; field layoutSubviews];
+}
+- (())setDelegate:(id)value {
+    env.objc.borrow_mut::<Search>(this).delegate = value;
+}
+- (id)delegate {
+    env.objc.borrow::<Search>(this).delegate
+}
+- (id)text {
+    let field = env.objc.borrow::<Search>(this).field;
+    msg![env; field text]
+}
+- (())setText:(id)value {
+    let field = env.objc.borrow::<Search>(this).field;
+    () = msg![env; field setText:value];
+}
+- (())setPlaceholder:(id)value {
+    let field = env.objc.borrow::<Search>(this).field;
+    () = msg![env; field setPlaceholder:value];
+}
+- (())setAutocapitalizationType:(NSInteger)value {
+    let field = env.objc.borrow::<Search>(this).field;
+    () = msg![env; field setAutocapitalizationType:value];
+}
+- (())setAutocorrectionType:(NSInteger)value {
+    let field = env.objc.borrow::<Search>(this).field;
+    () = msg![env; field setAutocorrectionType:value];
+}
+- (())setShowsCancelButton:(bool)value {
+    let button = env.objc.borrow::<Search>(this).cancel;
+    () = msg![env; button setHidden:(!value)];
+    () = msg![env; this layoutSubviews];
+}
+- (())textFieldDidBeginEditing:(id)_field {
+    let d = env.objc.borrow::<Search>(this).delegate;
+    if responds(env, d, "searchBarTextDidBeginEditing:") {
+        () = msg![env; d searchBarTextDidBeginEditing:this];
+    }
+}
+- (())textFieldDidEndEditing:(id)_field {
+    let d = env.objc.borrow::<Search>(this).delegate;
+    if responds(env, d, "searchBarTextDidEndEditing:") {
+        () = msg![env; d searchBarTextDidEndEditing:this];
+    }
+}
+- (bool)textFieldShouldReturn:(id)_field {
+    let d = env.objc.borrow::<Search>(this).delegate;
+    if responds(env, d, "searchBarSearchButtonClicked:") {
+        () = msg![env; d searchBarSearchButtonClicked:this];
+    }
+    true
+}
+- (())_touchHLE_searchChanged:(id)field {
+    let d = env.objc.borrow::<Search>(this).delegate;
+    if responds(env, d, "searchBar:textDidChange:") {
+        let text: id = msg![env; field text];
+        () = msg![env; d searchBar:this textDidChange:text];
+    }
+}
+- (())_touchHLE_cancelSearch:(id)_sender {
+    let d = env.objc.borrow::<Search>(this).delegate;
+    if responds(env, d, "searchBarCancelButtonClicked:") {
+        () = msg![env; d searchBarCancelButtonClicked:this];
+    }
+}
+- (bool)resignFirstResponder {
+    let field = env.objc.borrow::<Search>(this).field;
+    msg![env; field resignFirstResponder]
+}
+@end
+
 };
 
 /// Embed the table below the controller's navigation controls.
@@ -569,8 +837,27 @@ pub(super) fn show_bar(
 ) -> id {
     let bounds: CGRect = msg![env; parent bounds];
     let w = bounds.size.width;
+    let previous: CGRect = msg![env; view bounds];
     let frame = rect(0., 44., w, bounds.size.height - 44.);
     () = msg![env; view setFrame:frame];
+    // Account for the bar when a controller laid out its children at full height.
+    let delta = frame.size.height - previous.size.height;
+    if delta != 0. && !responds(env, view, "cellForRowAtIndexPath:") {
+        let children: id = msg![env; view subviews];
+        let count: u32 = msg![env; children count];
+        for i in 0..count {
+            let child: id = msg![env; children objectAtIndex:i];
+            let mask: u32 = msg![env; child autoresizingMask];
+            let mut f: CGRect = msg![env; child frame];
+            match mask & 0x38 {
+                8 => f.origin.y += delta,
+                16 => f.size.height = (f.size.height + delta).max(0.),
+                _ => continue,
+            }
+            () = msg![env; child setFrame:f];
+            () = msg![env; child layoutIfNeeded];
+        }
+    }
     let frame = rect(0., 0., w, 44.);
     let bar: id = msg_class![env; UIView alloc];
     let bar: id = msg![env; bar initWithFrame:frame];
@@ -578,8 +865,10 @@ pub(super) fn show_bar(
     () = msg![env; bar setBackgroundColor:color];
     let item: id = msg![env; owner navigationItem];
     let title: id = msg![env; item title];
-    let l = label(env, bar, rect(110., 0., w - 220., 44.));
+    let inset = if back { 72. } else { 110. };
+    let l = label(env, bar, rect(inset, 0., (w - inset * 2.).max(1.), 44.));
     () = msg![env; l setTextAlignment:1i32];
+    () = msg![env; l setAdjustsFontSizeToFitWidth:true];
     let white: id = msg_class![env; UIColor whiteColor];
     () = msg![env; l setTextColor:white];
     if title != nil {
@@ -593,6 +882,7 @@ pub(super) fn show_bar(
                 title,
                 target,
                 action,
+                ..
             } = *env.objc.borrow::<Button>(button);
             let Some(action) = action else { continue };
             (title, target, action)
@@ -605,7 +895,12 @@ pub(super) fn show_bar(
             continue;
         };
         let b: id = msg_class![env; UIButton buttonWithType:1i32];
-        let frame = rect(if index == 0 { 3. } else { w - 109. }, 5., 106., 34.);
+        let frame = rect(
+            if index == 0 { 3. } else { w - inset + 1. },
+            5.,
+            inset - 4.,
+            34.,
+        );
         () = msg![env; b setFrame:frame];
         () = msg![env; b setTitle:title forState:0u32];
         () = msg![env; b addTarget:target action:action forControlEvents:64u32];

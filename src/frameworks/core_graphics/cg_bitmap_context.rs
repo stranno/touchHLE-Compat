@@ -87,6 +87,7 @@ pub fn CGBitmapContextCreate(
             little_endian_32: bitmap_info & kCGBitmapByteOrderMask == kCGImageByteOrder32Little,
         }),
         // TODO: is this the correct default?
+        gray_fill: color_space == kCGColorSpaceGenericGray,
         rgb_fill_color: (0.0, 0.0, 0.0, 0.0),
         alpha: 1.0,
         path: Default::default(),

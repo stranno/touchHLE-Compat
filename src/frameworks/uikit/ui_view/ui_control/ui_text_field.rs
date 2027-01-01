@@ -409,6 +409,7 @@ pub fn handle_text(env: &mut Environment, text_field: id, text: String) {
         // TODO: refactor this to proper update() method
         () = msg![env; text_label setText:new_text];
         () = msg![env; text_field setNeedsDisplay];
+        super::send_actions(env, text_field, nil, 1 << 17); // UIControlEventEditingChanged
         release(env, new_text);
     }
     release(env, txt);
@@ -453,6 +454,7 @@ pub fn handle_backspace(env: &mut Environment, text_field: id) {
         // TODO: refactor this to proper update() method
         () = msg![env; text_label setText:new_text];
         () = msg![env; text_field setNeedsDisplay];
+        super::send_actions(env, text_field, nil, 1 << 17); // UIControlEventEditingChanged
         release(env, new_text);
     }
 }

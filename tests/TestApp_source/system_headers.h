@@ -174,6 +174,13 @@ typedef double NSTimeInterval;
 @end
 
 @interface NSURL : NSObject
++ (instancetype)URLWithString:(NSString *)string;
+- (NSString *)scheme;
+- (NSString *)path;
+@end
+@interface NSURLRequest : NSObject
++ (instancetype)requestWithURL:(NSURL *)url;
+- (NSURL *)URL;
 @end
 
 @interface NSPropertyListSerialization : NSObject

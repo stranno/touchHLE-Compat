@@ -83,8 +83,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         timeout_interval,
     );
 
-    // Preserving old behaviour
-    if !env.options.network_access {
+    // Bundled documents do not require network access.
+    let local: bool = msg![env; url isFileURL];
+    if !env.options.network_access && !local {
         log_dbg!(
             "Network access is disabled, [(NSURLRequest *){:?} initWithURL:{} cachePolicy:{} timeoutInterval:{}] -> nil",
             this,
@@ -115,8 +116,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         to_rust_string(env, url_desc)
     );
 
-    // Preserving old behaviour
-    if !env.options.network_access {
+    // Bundled documents do not require network access.
+    let local: bool = msg![env; url isFileURL];
+    if !env.options.network_access && !local {
         log_dbg!(
             "Network access is disabled, [(NSURLRequest *){:?} initWithURL:{}] -> nil",
             this,

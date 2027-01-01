@@ -14,7 +14,7 @@ use crate::frameworks::core_graphics::cg_color_space::{
 };
 use crate::frameworks::core_graphics::CGFloat;
 use crate::mem::MutPtr;
-use crate::objc::{objc_classes, ClassExports, HostObject, ObjC};
+use crate::objc::{impl_HostObject_with_superclass, objc_classes, ClassExports, HostObject, ObjC};
 use crate::Environment;
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -25,6 +25,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 // those are just Objective-C types, so we need a class for it, but its name is
 // not visible anywhere.
 @implementation _touchHLE_CGColor: NSObject
+- (())dealloc {
+    if let Some(ptr) = env.objc.borrow::<ColorStorage>(this).components {
+        env.mem.free(ptr.cast());
+    }
+    env.objc.dealloc_object(this, &mut env.mem);
+}
 @end
 
 };
@@ -82,6 +88,14 @@ impl Sub<CGColorHostObject> for CGColorHostObject {
     }
 }
 
+// Only the CF object owns the borrowed component array. Animation code
+// copies and interpolates its RGBA value independently.
+struct ColorStorage {
+    superclass: CGColorHostObject,
+    components: Option<MutPtr<CGFloat>>,
+}
+impl_HostObject_with_superclass!(ColorStorage);
+
 pub type CGColorRef = CFTypeRef;
 pub fn CGColorRelease(env: &mut Environment, c: CGColorRef) {
     if !c.is_null() {
@@ -124,7 +138,20 @@ fn CGColorEqualToColor(env: &mut Environment, a: CGColorRef, b: CGColorRef) -> b
     to_rgba(&env.objc, a) == to_rgba(&env.objc, b)
 }
 
+fn CGColorGetComponents(env: &mut Environment, color: CGColorRef) -> MutPtr<CGFloat> {
+    let storage = env.objc.borrow_mut::<ColorStorage>(color);
+    *storage.components.get_or_insert_with(|| {
+        let c = storage.superclass;
+        let ptr: MutPtr<CGFloat> = env.mem.alloc(16).cast();
+        for (i, v) in [c.r, c.g, c.b, c.a].into_iter().enumerate() {
+            env.mem.write(ptr + i as u32, v);
+        }
+        ptr
+    })
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(CGColorGetComponents(_)),
     export_c_func!(CGColorRetain(_)),
     export_c_func!(CGColorRelease(_)),
     export_c_func!(CGColorCreate(_, _)),
@@ -136,12 +163,20 @@ pub const FUNCTIONS: FunctionExports = &[
 /// an rgba tuple of CGFloats.
 pub fn from_rgba(env: &mut Environment, rgba: (CGFloat, CGFloat, CGFloat, CGFloat)) -> CGColorRef {
     let (r, g, b, a) = rgba;
-    let host_obj = Box::new(CGColorHostObject {
+    let value = CGColorHostObject {
         color_space_name: kCGColorSpaceGenericRGB,
         r,
         g,
         b,
         a,
+    };
+    from_value(env, value)
+}
+
+pub(crate) fn from_value(env: &mut Environment, value: CGColorHostObject) -> CGColorRef {
+    let host_obj = Box::new(ColorStorage {
+        superclass: value,
+        components: None,
     });
     let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
     env.objc.alloc_object(class, host_obj, &mut env.mem)

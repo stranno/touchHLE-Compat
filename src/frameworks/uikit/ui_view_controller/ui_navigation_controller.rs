@@ -207,7 +207,8 @@ fn update_bar(env: &mut crate::Environment, nav: id, owner: id, parent: id, view
     if old != nil {
         () = msg![env; old removeFromSuperview];
     }
-    if !env
+
+    if !(back && old != nil) && !env
         .objc
         .object_has_method_named(&env.mem, view, "cellForRowAtIndexPath:")
     {

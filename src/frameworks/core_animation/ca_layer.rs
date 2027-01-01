@@ -400,8 +400,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (CGColorRef)backgroundColor {
     if let Some(bg_color) = env.objc.borrow::<CALayerHostObject>(this).background_color {
-        let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
-        let obj = env.objc.alloc_object(class, Box::new(bg_color), &mut env.mem);
+        let obj = crate::frameworks::core_graphics::cg_color::from_value(env, bg_color);
         autorelease(env, obj)
     } else {
         nil
@@ -425,8 +424,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 // pointer when the caller releases its original CGColor.
 - (CGColorRef)shadowColor {
     if let Some(color) = env.objc.borrow::<CALayerHostObject>(this).shadow_color {
-        let class = env.objc.get_known_class("_touchHLE_CGColor", &mut env.mem);
-        let obj = env.objc.alloc_object(class, Box::new(color), &mut env.mem);
+        let obj = crate::frameworks::core_graphics::cg_color::from_value(env, color);
         autorelease(env, obj)
     } else {
         nil

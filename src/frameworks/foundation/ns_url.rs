@@ -99,12 +99,36 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     // FIXME: this should parse the URL
-    assert!(!to_rust_string(env, url).starts_with("file:")); // TODO
+    if let Some(raw) = to_rust_string(env,url).strip_prefix("file:") {
+        let path=raw.strip_prefix("///").map(|rest|format!("/{rest}")).unwrap_or_else(||raw.to_string());
+        if !path.starts_with('/') || path.starts_with("//") || path.contains('\0') {
+            release(env,this);
+            return nil;
+        }
+        let path=from_rust_string(env,path);
+        let result=msg![env; this initFileURLWithPath:path];
+        release(env,path);
+        return result;
+    }
     let url: id = msg![env; url copy];
     *env.objc.borrow_mut(this) = NSURLHostObject::OtherURL { ns_string: url };
     this
 }
 
+- (id)scheme {
+    let source = match *env.objc.borrow::<NSURLHostObject>(this) {
+        NSURLHostObject::FileURL { .. } => return get_static_str(env, "file"),
+        NSURLHostObject::OtherURL { ns_string } => ns_string,
+    };
+    let value = to_rust_string(env, source);
+    let Some((scheme, _)) = value.split_once(':') else {return nil;};
+    if !scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !scheme.bytes().all(|c| c.is_ascii_alphanumeric() || b"+.-".contains(&c)) {
+        return nil;
+    }
+    let string = from_rust_string(env, scheme.to_owned());
+    autorelease(env, string)
+}
 - (bool)isFileURL {
     match env.objc.borrow(this) {
         NSURLHostObject::FileURL { .. } => true,

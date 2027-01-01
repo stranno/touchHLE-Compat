@@ -74,10 +74,12 @@ type ContextState = (
     CGBlendMode,                          // blend mode
     CGFloat,                              // global alpha
     CGFloat,                              // character spacing
+    bool, // gray fill space
 );
 
 pub(super) struct CGContextHostObject {
     pub(super) subclass: CGContextSubclass,
+    pub(super) gray_fill: bool,
     pub(super) rgb_fill_color: (CGFloat, CGFloat, CGFloat, CGFloat),
     pub(super) alpha: CGFloat,
     pub(super) path: Path,
@@ -120,12 +122,24 @@ fn CGContextSetBlendMode(env: &mut Environment, context: CGContextRef, blend_mod
 
 fn CGContextSetFillColorSpace(
     env: &mut Environment,
-    _context: CGContextRef,
+    context: CGContextRef,
     space: CGColorSpaceRef,
 ) {
     let color_model = CGColorSpaceGetModel(env, space);
     assert!(color_model == kCGColorSpaceModelMonochrome || color_model == kCGColorSpaceModelRGB);
-    // TODO
+    env.objc.borrow_mut::<CGContextHostObject>(context).gray_fill = color_model == kCGColorSpaceModelMonochrome;
+}
+
+fn CGContextSetFillColor(env: &mut Environment, context: CGContextRef, components: ConstPtr<CGFloat>) {
+    let first = env.mem.read(components);
+    let second = env.mem.read(components + 1);
+    if env.objc.borrow::<CGContextHostObject>(context).gray_fill {
+        CGContextSetGrayFillColor(env, context, first, second);
+    } else {
+        let blue = env.mem.read(components + 2);
+        let alpha = env.mem.read(components + 3);
+        CGContextSetRGBFillColor(env, context, first, second, blue, alpha);
+    }
 }
 
 fn CGContextSetFillColorWithColor(env: &mut Environment, context: CGContextRef, color: CGColorRef) {
@@ -141,6 +155,7 @@ pub fn CGContextSetRGBFillColor(
     blue: CGFloat,
     alpha: CGFloat,
 ) {
+    env.objc.borrow_mut::<CGContextHostObject>(context).gray_fill = false;
     let color = (red, green, blue, alpha);
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
@@ -153,6 +168,7 @@ fn CGContextSetGrayFillColor(
     gray: CGFloat,
     alpha: CGFloat,
 ) {
+    env.objc.borrow_mut::<CGContextHostObject>(context).gray_fill = true;
     let color = (gray, gray, gray, alpha);
     env.objc
         .borrow_mut::<CGContextHostObject>(context)
@@ -347,6 +363,7 @@ pub(crate) fn CGContextSaveGState(env: &mut Environment, context: CGContextRef) 
         host_obj.blend_mode,
         host_obj.alpha,
         host_obj.character_spacing,
+        host_obj.gray_fill,
     ));
     CGFontRetain(env, env.objc.borrow::<CGContextHostObject>(context).font);
 }
@@ -367,6 +384,7 @@ pub(crate) fn CGContextRestoreGState(env: &mut Environment, context: CGContextRe
     host_obj.blend_mode = state.4;
     host_obj.alpha = state.5;
     host_obj.character_spacing = state.6;
+    host_obj.gray_fill = state.7;
 }
 
 fn CGContextSetInterpolationQuality(
@@ -536,6 +554,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextRetain(_)),
     export_c_func!(CGContextRelease(_)),
     export_c_func!(CGContextSetBlendMode(_, _)),
+    export_c_func!(CGContextSetFillColor(_, _)),
     export_c_func!(CGContextSetFillColorSpace(_, _)),
     export_c_func!(CGContextSetFillColorWithColor(_, _)),
     export_c_func!(CGContextSetRGBFillColor(_, _, _, _, _)),

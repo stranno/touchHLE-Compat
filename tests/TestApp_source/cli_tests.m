@@ -6572,6 +6572,19 @@ extern Class NSClassFromString(NSString *);
 }
 @end
 
+int test_local_help_url() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSString *path = [NSString stringWithUTF8String:"/help.htm"];
+  NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:"file:/help.htm"]];
+  NSURL *other = [NSURL URLWithString:[NSString stringWithUTF8String:"file:///help.htm"]];
+  NSURL *remote = [NSURL URLWithString:[NSString stringWithUTF8String:"file://host/help.htm"]];
+  int ok = [[url scheme] isEqualToString:[NSString stringWithUTF8String:"file"]] &&
+           [[url path] isEqualToString:path] && [[other path] isEqualToString:path] &&
+           remote == nil && [[NSURLRequest requestWithURL:url] URL] == url;
+  [pool drain];
+  return ok ? 0 : -1;
+}
+
 int test_table_rows() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   TestTableSource *source = [TestTableSource new];
@@ -7061,6 +7074,7 @@ struct {
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_withObject),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_removeObserver),
+    FUNC_DEF(test_local_help_url),
     FUNC_DEF(test_table_rows),
     FUNC_DEF(test_legacy_foundation_collections_and_scanner),
     FUNC_DEF(test_NSMutableArray_removeObjectsInArray_otherArray),
