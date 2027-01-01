@@ -169,6 +169,24 @@ impl Plane<'_> {
     // matching avoids forward scattering holes in the output.
     fn cost(self, b: Self, x: i32, y: i32, v: Motion, step: i32) -> u32 {
         let mut sum = 0;
+        // For interior patches both sample grids are contiguous within each row.
+        let left = x - v.0 / 2 - 2 * step;
+        let top = y - v.1 / 2 - 2 * step;
+        if left.min(left + v.0) >= 0
+            && top.min(top + v.1) >= 0
+            && left.max(left + v.0) + 4 * step < self.w as i32
+            && top.max(top + v.1) + 4 * step < self.h as i32
+        {
+            let start = (top * self.w as i32 + left) as usize;
+            let other = ((top + v.1) * self.w as i32 + left + v.0) as usize;
+            for j in 0..5 {
+                for i in 0..5 {
+                    let offset = (j * self.w + i) * step as usize;
+                    sum += self.p[start + offset].abs_diff(b.p[other + offset]) as u32;
+                }
+            }
+            return sum;
+        }
         for j in -2..=2 {
             for i in -2..=2 {
                 let (x, y) = (x + i * step, y + j * step);
@@ -239,6 +257,8 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
     // Bias ambiguous tiles towards the common scroll. A stationary
     // foreground still wins when its residual is substantially lower.
     let pan = best * 3 < stationary * 2;
+    let cols = a.w.div_ceil(16);
+    let mut field = vec![(0, 0); cols * a.h.div_ceil(16)];
     for ty in (0..a.h).step_by(16) {
         for tx in (0..a.w).step_by(16) {
             let (x, y) = (tx as i32 + 8, ty as i32 + 8);
@@ -269,18 +289,77 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
             if !pan && score > 25 * 24 {
                 v = (0, 0);
             }
+            field[ty / 16 * cols + tx / 16] = v;
+        }
+    }
+
+    // Reconsider each quadrant using matches from the surrounding
+    // blocks. Select an actual vector instead of averaging across an edge.
+    for ty in (0..a.h).step_by(8) {
+        for tx in (0..a.w).step_by(8) {
+            let bx = tx / 16;
+            let by = ty / 16;
+            let nx = if tx % 16 == 0 {
+                bx.saturating_sub(1)
+            } else {
+                (bx + 1).min(cols - 1)
+            };
+            let ny = if ty % 16 == 0 {
+                by.saturating_sub(1)
+            } else {
+                (by + 1).min((a.h - 1) / 16)
+            };
+            let parent = field[by * cols + bx];
+            let mut v = parent;
+            let mut score = u32::MAX;
+            let (x, y) = (tx as i32 + 4, ty as i32 + 4);
+            for candidate in [(0, 0), camera, field[by * cols + nx], field[ny * cols + bx]] {
+                if candidate == parent || candidate == v {
+                    continue;
+                }
+                if score == u32::MAX {
+                    score = a.cost(b, x, y, v, 2);
+                }
+                if score < 25 {
+                    break;
+                }
+                let error = a.cost(b, x, y, candidate, 2);
+                if error + 20 < score {
+                    v = candidate;
+                    score = error;
+                }
+            }
             let (dx, dy) = (v.0 / 2, v.1 / 2);
-            for y in ty..(ty + 16).min(a.h) {
-                for x in tx..(tx + 16).min(a.w) {
-                    let p = y * a.w + x;
+            let (ex, ey) = (v.0 - dx, v.1 - dy);
+            for y in ty..(ty + 8).min(a.h) {
+                let row = y * a.w;
+                if v == (0, 0) {
+                    let span = (row + tx) * 4..(row + (tx + 8).min(a.w)) * 4;
+                    if old[span.clone()] == new[span.clone()] {
+                        out[span.clone()].copy_from_slice(&new[span]);
+                        continue;
+                    }
+                }
+                let before = a.index(0, y as i32 - dy);
+                let after = b.index(0, y as i32 + ey);
+                for x in tx..(tx + 8).min(a.w) {
+                    let p = row + x;
+                    let i = before + (x as i32 - dx).clamp(0, a.w as i32 - 1) as usize;
+                    let j = after + (x as i32 + ex).clamp(0, a.w as i32 - 1) as usize;
                     let dst = &mut out[p * 4..p * 4 + 4];
-                    let (x, y) = (x as i32, y as i32);
-                    let i = a.index(x - dx, y - dy);
-                    let j = b.index(x + v.0 - dx, y + v.1 - dy);
-                    if a.p[i].abs_diff(b.p[j]) > 32 {
-                        // Prefer the in-bounds endpoint in newly revealed areas.
-                        let valid = (0..a.w as i32).contains(&(x + v.0 - dx))
-                            && (0..a.h as i32).contains(&(y + v.1 - dy));
+                    let error = a.p[i].abs_diff(b.p[j]);
+                    // An unchanged pixel can belong to a thin overlay. Preserve
+                    // it on disagreement, but allow a matching moving object to
+                    // cross an otherwise unchanged background.
+                    if old[p * 4..p * 4 + 4] == new[p * 4..p * 4 + 4]
+                        && (error != 0
+                            || (x > 0 && a.p[p] != a.p[p - 1])
+                            || (x + 1 < a.w && a.p[p] != a.p[p + 1]))
+                    {
+                        dst.copy_from_slice(&new[p * 4..p * 4 + 4]);
+                    } else if error > 32 {
+                        let valid = (0..a.w as i32).contains(&(x as i32 + ex))
+                            && (0..a.h as i32).contains(&(y as i32 + ey));
                         if valid {
                             dst.copy_from_slice(&new[j * 4..j * 4 + 4]);
                         } else {
@@ -333,6 +412,28 @@ mod tests {
         assert!(!fg.advance(t + Duration::from_millis(93)));
         assert_eq!(fg.stats.generated, 1);
     }
+    #[test]
+    fn fixed_marker_over_a_pan() {
+        let mut fg = Generator {
+            size: (96, 96),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let marker = (45 * 96 + 43) * 4;
+        for shift in [0, 8] {
+            fg.capture = frame(shift);
+            fg.capture[marker..marker + 4].copy_from_slice(&[255, 0, 0, 255]);
+            fg.advance(t + Duration::from_millis(shift as u64 * 8));
+        }
+        assert_eq!(fg.stats.generated, 1);
+        assert_eq!(&fg.middle[marker..marker + 4], &[255, 0, 0, 255]);
+        let moving = marker + 8;
+        assert_eq!(
+            &fg.middle[moving..moving + 4],
+            &frame(4)[moving..moving + 4]
+        );
+    }
+
     #[test]
     fn odd_pan_and_incomplete_edge_tiles() {
         let (w, h) = (95, 81);
