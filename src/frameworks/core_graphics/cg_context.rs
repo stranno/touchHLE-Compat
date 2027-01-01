@@ -212,6 +212,36 @@ fn CGContextSetAlpha(env: &mut Environment, context: CGContextRef, alpha: CGFloa
     }
 }
 
+fn CGContextMoveToPoint(env: &mut Environment, context: CGContextRef, x: CGFloat, y: CGFloat) {
+    let host = env.objc.borrow_mut::<CGContextHostObject>(context);
+    host.path
+        .move_to(host.transform.apply_to_point(CGPoint { x, y }));
+}
+
+fn CGContextAddLineToPoint(env: &mut Environment, context: CGContextRef, x: CGFloat, y: CGFloat) {
+    let host = env.objc.borrow_mut::<CGContextHostObject>(context);
+    host.path
+        .line_to(host.transform.apply_to_point(CGPoint { x, y }));
+}
+
+fn CGContextAddArcToPoint(
+    env: &mut Environment,
+    context: CGContextRef,
+    x1: CGFloat,
+    y1: CGFloat,
+    x2: CGFloat,
+    y2: CGFloat,
+    radius: CGFloat,
+) {
+    let host = env.objc.borrow_mut::<CGContextHostObject>(context);
+    host.path.arc_to(
+        CGPoint { x: x1, y: y1 },
+        CGPoint { x: x2, y: y2 },
+        radius,
+        host.transform,
+    );
+}
+
 fn CGContextBeginPath(env: &mut Environment, context: CGContextRef) {
     env.objc.borrow_mut::<CGContextHostObject>(context).path = Path::default();
 }
@@ -514,6 +544,9 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CGContextSetRGBStrokeColor(_, _, _, _, _)),
     export_c_func!(CGContextSetShadowWithColor(_, _, _, _)),
     export_c_func!(CGContextSetAlpha(_, _)),
+    export_c_func!(CGContextMoveToPoint(_, _, _)),
+    export_c_func!(CGContextAddLineToPoint(_, _, _)),
+    export_c_func!(CGContextAddArcToPoint(_, _, _, _, _, _)),
     export_c_func!(CGContextBeginPath(_)),
     export_c_func!(CGContextAddPath(_, _)),
     export_c_func!(CGContextClosePath(_)),

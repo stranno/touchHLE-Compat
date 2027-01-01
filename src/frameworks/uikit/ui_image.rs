@@ -5,7 +5,9 @@
  */
 //! `UIImage`.
 
-use crate::frameworks::core_graphics::cg_context::CGContextDrawImage;
+use crate::frameworks::core_graphics::cg_context::{
+    CGContextDrawImage, CGContextRestoreGState, CGContextSaveGState, CGContextScaleCTM,
+};
 use crate::frameworks::core_graphics::cg_image::{
     self, CGImageGetHeight, CGImageGetWidth, CGImageRef, CGImageRelease, CGImageRetain,
 };
@@ -175,9 +177,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())drawInRect:(CGRect)rect {
-    let context = UIGraphicsGetCurrentContext(env);
     let image = env.objc.borrow::<UIImageHostObject>(this).cg_image;
-    CGContextDrawImage(env, context, rect, image);
+    draw_image(env, image, rect);
 }
 
 - (())drawAtPoint:(CGPoint)point {
@@ -194,7 +195,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             height: CGImageGetHeight(env, image) as CGFloat,
         }
     };
-    CGContextDrawImage(env, context, rect, image);
+    draw_image(env, image, rect);
 }
 
 @end
@@ -219,3 +220,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+// UIKit presents the top row at the top of the destination rect. Quartz
+// samples CGImage in the opposite direction. Keep the caller's CTM intact.
+fn draw_image(env: &mut Environment, image: CGImageRef, mut rect: CGRect) {
+    let context = UIGraphicsGetCurrentContext(env);
+    CGContextSaveGState(env, context);
+    CGContextScaleCTM(env, context, 1.0, -1.0);
+    rect.origin.y = -rect.origin.y - rect.size.height;
+    CGContextDrawImage(env, context, rect, image);
+    CGContextRestoreGState(env, context);
+}

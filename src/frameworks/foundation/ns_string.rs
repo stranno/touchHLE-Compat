@@ -751,6 +751,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     assert!(res);
 }
 
+- (id)componentsSeparatedByCharactersInSet:(id)cset { // NSCharacterSet*
+    let string = {
+        let host_object = env.objc.borrow_mut::<StringHostObject>(this);
+        let (orig_string, did_convert) = host_object.convert_to_utf16_inplace();
+        if did_convert {
+            log_dbg!("[{:?} componentsSeparatedByCharactersInSet]: converted string to UTF-16", this);
+        }
+        orig_string.clone()
+    };
+
+    let substrings: Vec<&[u16]> = {
+        string.split(|&c| msg![env; cset characterIsMember:c]).collect()
+    };
+
+    let substrings: Vec<id> = substrings.into_iter().map(|substr| {
+        from_u16_vec(env, substr.to_vec())
+    }).collect();
+
+    let res = ns_array::from_vec(env, substrings);
+    autorelease(env, res)
+}
+
 - (id)componentsSeparatedByString:(id)separator { // NSString*
     // TODO: support foreign subclasses (perhaps via a helper function that
     // copies the string first)
@@ -1128,6 +1150,37 @@ pub const CLASSES: ClassExports = objc_classes! {
 // These come from a category in UIKit (UIStringDrawing).
 // TODO: Implement categories so we can completely move the code to UIFont.
 // TODO: More `sizeWithFont:` variants
+- (CGSize)sizeWithFont:(id)font
+              forWidth:(CGFloat)width
+         lineBreakMode:(UILineBreakMode)mode {
+    let text = to_rust_string(env, this);
+    ui_font::fit_line(env, font, &text, width, None, mode, None).0
+}
+
+- (CGSize)sizeWithFont:(id)font
+           minFontSize:(CGFloat)minimum
+        actualFontSize:(MutPtr<CGFloat>)actual
+              forWidth:(CGFloat)width
+         lineBreakMode:(UILineBreakMode)mode {
+    let text = to_rust_string(env, this);
+    let (size, points) = ui_font::fit_line(env, font, &text, width, Some(minimum), mode, None);
+    if !actual.is_null() { env.mem.write(actual, points); }
+    size
+}
+
+- (CGSize)drawAtPoint:(CGPoint)point
+             forWidth:(CGFloat)width
+             withFont:(id)font
+          minFontSize:(CGFloat)minimum
+       actualFontSize:(MutPtr<CGFloat>)actual
+        lineBreakMode:(UILineBreakMode)mode
+   baselineAdjustment:(NSInteger)adjustment {
+    let text = to_rust_string(env, this);
+    let (size, points) = ui_font::fit_line(env, font, &text, width, Some(minimum), mode, Some((point, adjustment)));
+    if !actual.is_null() { env.mem.write(actual, points); }
+    size
+}
+
 - (CGSize)sizeWithFont:(id)font { // UIFont*
     // TODO: avoid copy
     let text = to_rust_string(env, this);
@@ -1492,28 +1545,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)dataUsingEncoding:(NSStringEncoding)encoding
    allowLossyConversion:(bool)lossy {
     data_using_encoding_lossy_inner(env, this, encoding, lossy)
-}
-
-- (id)componentsSeparatedByCharactersInSet:(id)cset { // NSCharacterSet*
-    let string = {
-        let host_object = env.objc.borrow_mut::<StringHostObject>(this);
-        let (orig_string, did_convert) = host_object.convert_to_utf16_inplace();
-        if did_convert {
-            log_dbg!("[{:?} componentsSeparatedByCharactersInSet]: converted string to UTF-16", this);
-        }
-        orig_string.clone()
-    };
-
-    let substrings: Vec<&[u16]> = {
-        string.split(|&c| msg![env; cset characterIsMember:c]).collect()
-    };
-
-    let substrings: Vec<id> = substrings.into_iter().map(|substr| {
-        from_u16_vec(env, substr.to_vec())
-    }).collect();
-
-    let res = ns_array::from_vec(env, substrings);
-    autorelease(env, res)
 }
 
 - (id)substringWithRange:(NSRange)range {

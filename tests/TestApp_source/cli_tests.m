@@ -4324,7 +4324,12 @@ int test_lrint() {
   return 0;
 }
 
+extern float rintf(float);
 int test_fesetround() {
+  float (*volatile round_single)(float) = rintf;
+  if (round_single(2.5f) != 2 || round_single(-3.5f) != -4) {
+    return -6;
+  }
   int default_rounding = fegetround();
   if (default_rounding != FE_TONEAREST) {
     return -1;
@@ -4339,6 +4344,7 @@ int test_fesetround() {
   if (lrint(+11.5) != +11.0 || lrint(+12.5) != +12.0 || lrint(-11.5) != -11.0) {
     return -4;
   }
+  if (round_single(-3.5f) != -3) return -7;
   res = fesetround(default_rounding);
   if (res != 0) {
     return -5;
@@ -6538,6 +6544,27 @@ int test_NSNotificationCenter_addObserver_nilName_removeObserver() {
   return 0;
 }
 
+int test_legacy_foundation_collections_and_scanner() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSMutableArray *array = [[NSMutableArray alloc] initWithObjects:[NSString stringWithUTF8String:"b"], [NSString stringWithUTF8String:"a"], nil];
+  id objects[3] = {nil, nil, nil};
+  [array getObjects:objects];
+  NSArray *sorted = [array sortedArrayUsingSelector:@selector(compare:)];
+  BOOL ok = objects[0] == [array objectAtIndex:0] &&
+            objects[1] == [array objectAtIndex:1] && objects[2] == nil &&
+            [sorted objectAtIndex:0] == objects[1] &&
+            [array indexOfObjectIdenticalTo:objects[1]] == 1;
+  [array release];
+  NSScanner *scanner = [NSScanner scannerWithString:[NSString stringWithUTF8String:"  -.75e+2  4.5 x"]];
+  float value = 0;
+  ok = ok && [scanner scanFloat:&value] && value == -75 &&
+       [scanner scanFloat:NULL] && [scanner scanLocation] == 14 &&
+       ![scanner scanFloat:&value] && value == -75 &&
+       [scanner scanLocation] == 14 && [[NSProcessInfo processInfo] processorCount] >= 1;
+  [pool drain];
+  return ok ? 0 : -1;
+}
+
 int test_NSMutableArray_removeObjectsInArray_otherArray() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
 
@@ -6987,6 +7014,7 @@ struct {
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_withObject),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_removeObserver),
+    FUNC_DEF(test_legacy_foundation_collections_and_scanner),
     FUNC_DEF(test_NSMutableArray_removeObjectsInArray_otherArray),
     FUNC_DEF(test_malloc_zone_basic),
     FUNC_DEF(test_malloc_zone_struct_dispatch),

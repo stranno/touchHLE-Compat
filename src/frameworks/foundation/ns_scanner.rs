@@ -221,6 +221,29 @@ pub const CLASSES: ClassExports = objc_classes! {
     true
 }
 
+- (bool)scanFloat:(MutPtr<f32>)result {
+    let original = env.objc.borrow::<NSScannerHostObject>(this).pos;
+    skip_characters(env, this);
+    let NSScannerHostObject { string, pos, len, .. } = *env.objc.borrow::<NSScannerHostObject>(this);
+    // Only read the numeric prefix. Each accepted ASCII character is one UTF-16 unit.
+    let mut token = String::new();
+    for index in pos..len {
+        let c: unichar = msg![env; string characterAtIndex:index];
+        let Ok(byte) = u8::try_from(c) else { break };
+        if !matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E') { break; }
+        token.push(byte as char);
+    }
+    let Some((value, consumed)) = decimal_prefix(&token) else {
+        env.objc.borrow_mut::<NSScannerHostObject>(this).pos = original;
+        return false;
+    };
+    env.objc.borrow_mut::<NSScannerHostObject>(this).pos = pos + consumed as NSUInteger;
+    if !result.is_null() {
+        env.mem.write(result, value);
+    }
+    true
+}
+
 - (bool)scanInt:(MutPtr<i32>)result {
     skip_characters(env, this);
 
@@ -280,4 +303,32 @@ fn skip_characters(env: &mut Environment, scanner: id) {
         }
     }
     env.objc.borrow_mut::<NSScannerHostObject>(scanner).pos = pos;
+}
+
+// NSScanner's default decimal syntax. An incomplete exponent stays unread.
+fn decimal_prefix(input: &str) -> Option<(f32, usize)> {
+    let bytes = input.as_bytes();
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let mut next = end + 1;
+        if matches!(bytes.get(next), Some(b'+' | b'-')) {
+            next += 1;
+        }
+        if bytes.get(next).is_some_and(u8::is_ascii_digit) {
+            end = next;
+            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+        }
+    }
+    Some((input[..end].parse().ok()?, end))
 }

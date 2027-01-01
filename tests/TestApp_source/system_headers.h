@@ -73,6 +73,9 @@ static inline NSRange NSMakeRange(NSUInteger loc, NSUInteger len) {
 - (instancetype)initWithObjects:(ObjectType)firstObj, ...;
 - (NSUInteger)count;
 - (ObjectType)objectAtIndex:(NSUInteger)index;
+- (void)getObjects:(id *)objects;
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object;
+- (NSArray *)sortedArrayUsingSelector:(SEL)selector;
 - (BOOL)isEqualToArray:(NSArray *)otherArray;
 @end
 
@@ -144,7 +147,14 @@ NSString *NSStringFromClass(Class);
 
 typedef double NSTimeInterval;
 
+@interface NSScanner : NSObject
++ (instancetype)scannerWithString:(NSString *)string;
+- (BOOL)scanFloat:(float *)value;
+- (NSUInteger)scanLocation;
+@end
+
 @interface NSProcessInfo : NSObject
+- (NSUInteger)processorCount;
 + (instancetype)processInfo;
 - (NSTimeInterval)systemUptime;
 @end

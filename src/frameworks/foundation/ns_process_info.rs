@@ -5,7 +5,7 @@
  */
 //! `NSProcessInfo`.
 
-use super::NSTimeInterval;
+use super::{NSTimeInterval, NSUInteger};
 use crate::frameworks::foundation::ns_string;
 use crate::libc::mach::host::PHYSICAL_MEMORY;
 use crate::objc::{id, msg, msg_class, objc_classes, ClassExports};
@@ -48,6 +48,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (NSTimeInterval)systemUptime {
     assert_process_info_singleton(env, this); // TODO
     Instant::now().duration_since(env.startup_time).as_secs_f64()
+}
+
+- (NSUInteger)processorCount {
+    // Match hw.ncpu on the emulated single-core device.
+    1
 }
 
 - (u64)physicalMemory {

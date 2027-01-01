@@ -223,6 +223,64 @@ fn get_font<'a>(state: &'a mut State, kind: FontKind, text: &str) -> &'a Font {
     state.get_font_by_kind(kind)
 }
 
+/// Single-line measurement and drawing share the same fitted size.
+/// Overflow at the minimum size is clipped (including truncation modes).
+pub(crate) fn fit_line(
+    env: &mut Environment,
+    font: id,
+    text: &str,
+    width: CGFloat,
+    minimum: Option<CGFloat>,
+    _mode: UILineBreakMode,
+    draw: Option<(CGPoint, NSInteger)>,
+) -> (CGSize, CGFloat) {
+    let context = draw.map(|_| UIGraphicsGetCurrentContext(env));
+    let host = env.objc.borrow::<UIFontHostObject>(font);
+    let font = get_font(&mut env.framework_state.uikit.ui_font, host.kind, text);
+    let width = width.max(0.0);
+    let line = text.lines().next().unwrap_or("");
+    let mut points = host.size;
+    let (natural, _) = font.calculate_text_size(points, line, None);
+    if let Some(minimum) = minimum {
+        if natural > width && points > 0.0 {
+            points = (points * width / natural).max(minimum).max(0.1).min(points);
+        }
+    }
+    let (w, height) = font.calculate_text_size(points, line, None);
+    if let (Some((point, adjustment)), Some(context)) = (draw, context) {
+        let offset = match adjustment {
+            0 => font.ascent(host.size) - font.ascent(points),
+            1 => (font.calculate_text_size(host.size, line, None).1 - height) / 2.0,
+            _ => 0.0,
+        };
+        let mut drawer = CGBitmapContextDrawer::new(&env.objc, &mut env.mem, context);
+        let color = drawer.rgb_fill_color();
+        font.draw(
+            points,
+            line,
+            (point.x, point.y + offset),
+            None,
+            TextAlignment::Left,
+            |glyph| {
+                draw_font_glyph(
+                    &mut drawer,
+                    glyph,
+                    color,
+                    Some(point.x..point.x + width),
+                    None,
+                )
+            },
+        );
+    }
+    (
+        CGSize {
+            width: w.min(width),
+            height,
+        },
+        points,
+    )
+}
+
 /// Called by the `sizeWithFont:` method family on `NSString`.
 pub fn size_with_font(
     env: &mut Environment,
@@ -438,7 +496,7 @@ fn get_equivalent_font(system_font: &str) -> Option<FontKind> {
         // Font Family: AppleGothic
         "AppleGothic" => None,
         // Font Family: Arial
-        "ArialMT" => Some(FontKind::SansRegular),
+        "Arial" | "ArialMT" => Some(FontKind::SansRegular),
         "Arial-BoldMT" => Some(FontKind::SansBold),
         "Arial-BoldItalicMT" => Some(FontKind::SansBoldItalic),
         "Arial-ItalicMT" => Some(FontKind::SansItalic),

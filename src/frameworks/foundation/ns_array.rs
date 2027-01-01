@@ -153,6 +153,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     retain(env, this)
 }
 
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object {
+    let count: NSUInteger = msg![env; this count];
+    for i in 0..count {
+        let candidate: id = msg![env; this objectAtIndex:i];
+        if candidate == object {
+            return i;
+        }
+    }
+    NSNotFound as NSUInteger
+}
+
 - (NSUInteger)indexOfObject:(id)object {
     let count: NSUInteger = msg![env; this count];
     for i in 0..count {
@@ -167,6 +178,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (bool)containsObject:(id)object {
     let idx: NSUInteger = msg![env; this indexOfObject:object];
     idx != NSNotFound as NSUInteger
+}
+
+- (())getObjects:(MutPtr<id>)buffer {
+    // Copy borrowed references using the NSArray subclass primitives.
+    let count: NSUInteger = msg![env; this count];
+    for i in 0..count {
+        let object: id = msg![env; this objectAtIndex:i];
+        env.mem.write(buffer + i, object);
+    }
 }
 
 - (id)firstObject {
@@ -212,6 +232,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let array_imm = msg![env; array copy];
     release(env, array);
     autorelease(env, array_imm)
+}
+
+- (id)sortedArrayUsingSelector:(SEL)comparator {
+    let array: id = msg![env; this mutableCopy];
+    () = msg![env; array sortUsingSelector:comparator];
+    let result: id = msg![env; array copy];
+    release(env, array);
+    autorelease(env, result)
 }
 
 - (id)sortedArrayUsingDescriptors:(id)descriptors {
@@ -471,12 +499,6 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     let res = from_vec(env, tmp);
     autorelease(env, res)
-}
-
-- (id)sortedArrayUsingSelector:(SEL)comparator {
-    let new = msg![env; this mutableCopy];
-    () = msg![env; new sortUsingSelector:comparator];
-    autorelease(env, new)
 }
 
 @end
