@@ -448,3 +448,100 @@ mod tests {
         .unwrap();
     }
 }
+
+// Quick options only lists matching scripts in the user data directory.
+// Read one bounded header per file, leaving full validation to Demo::open.
+fn script_clock(path: &std::path::Path, app: &str, version: &str) -> Option<Clock> {
+    use std::io::Read;
+    let mut line = String::new();
+    let mut reader = BufReader::new(File::open(path).ok()?.take(4096));
+    reader.read_line(&mut line).ok()?;
+    let header: Header = serde_json::from_str(&line).ok()?;
+    (header.v == 1 && header.app == app && header.version == version).then_some(header.clock)
+}
+pub(crate) fn scripts(app: &str, version: &str) -> Vec<String> {
+    let mut names = vec![];
+    if let Ok(files) = std::fs::read_dir(crate::paths::user_data_base_path()) {
+        for file in files.flatten() {
+            if !file.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Ok(name) = file.file_name().into_string() else {
+                continue;
+            };
+            if name.ends_with(".jsonl") && script_clock(&file.path(), app, version).is_some() {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+pub(crate) fn apply_picker(opts: &mut Options, app: &str, version: &str, mode: &str) {
+    opts.record = None;
+    opts.replay = None;
+    opts.replay_loop = false;
+    opts.demo_frames = false;
+    match mode {
+        "Off" => {}
+        "Record time" | "Record frames" => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            opts.record = Some(format!("Demo-{stamp}.jsonl").into());
+            opts.demo_frames = mode == "Record frames";
+            if opts.demo_frames {
+                opts.frame_generation = false;
+            }
+        }
+        _ => {
+            let Some((kind, name)) = mode.split_once(':') else {
+                return;
+            };
+            let path = std::path::Path::new(name);
+            if !matches!(kind, "Play" | "Loop")
+                || !name.ends_with(".jsonl")
+                || path.file_name() != Some(path.as_os_str())
+            {
+                return;
+            }
+            let full = crate::paths::user_data_base_path().join(path);
+            let Some(clock) = script_clock(&full, app, version) else {
+                echo!("Quick options: missing or incompatible input script. Launching with live input.");
+                return;
+            };
+            opts.replay = Some(path.into());
+            opts.replay_loop = kind == "Loop";
+            if clock == Clock::Frame {
+                opts.frame_generation = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    #[test]
+    fn filter_by_exact_game_and_clock() {
+        let path = std::path::Path::new("dev-docs/demos/Pole-Position-Start.jsonl");
+        let game = "com.namconetworks.PPRemix";
+        assert_eq!(script_clock(path, game, "1.0.0"), Some(Clock::Frame));
+        assert_eq!(script_clock(path, game, "1.0.1"), None);
+        assert_eq!(script_clock(path, "other", "1.0.0"), None);
+    }
+    #[test]
+    fn recording_disables_conflicts_and_off_clears_mode() {
+        let mut o = Options::default();
+        o.frame_generation = true;
+        o.replay = Some("old.jsonl".into());
+        o.replay_loop = true;
+        apply_picker(&mut o, "app", "1", "Record frames");
+        assert!(o.record.is_some() && o.demo_frames && !o.frame_generation);
+        assert!(o.replay.is_none() && !o.replay_loop);
+        apply_picker(&mut o, "app", "1", "Off");
+        assert!(o.record.is_none() && !o.demo_frames);
+    }
+}

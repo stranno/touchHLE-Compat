@@ -12,6 +12,8 @@ const FOOT: usize = FIRST + ROWS;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Demo,
+    Scripts(bool),
     Home,
     Games,
     Group(usize),
@@ -40,6 +42,7 @@ pub(super) struct Menu {
     page: Page,
     offset: usize,
     games: Vec<Game>,
+    scripts: Vec<String>,
     selected: usize,
     data: Profiles,
     base: Options,
@@ -174,6 +177,7 @@ impl Menu {
             page: Page::Home,
             offset: 0,
             games,
+            scripts: vec![],
             selected: 0,
             data: result.unwrap_or_default(),
             base: Options::default(),
@@ -248,6 +252,8 @@ impl Menu {
     }
     fn count(&self) -> usize {
         match self.page {
+            Page::Demo if self.selected == 0 => self.games.len().saturating_sub(1),
+            Page::Scripts(_) => self.scripts.len(),
             Page::Home => GROUPS.len(),
             Page::Games => self.games.len(),
             Page::Group(g) => GROUPS[g].1.len(),
@@ -266,6 +272,9 @@ impl Menu {
         let mut current = self.base.clone();
         quick::apply(&self.data, self.key(), &mut current);
         let heading = match self.page {
+            Page::Demo => "Input demos",
+            Page::Scripts(true) => "Loop script",
+            Page::Scripts(false) => "Play script",
             Page::Home => "Quick options",
             Page::Games => "Choose profile",
             Page::Group(g) => GROUPS[g].0,
@@ -301,6 +310,8 @@ impl Menu {
             self.cell(env, SCOPE, GROUPS[g].1[k].edit.unwrap(), "", false);
         } else if matches!(self.page, Page::Reset(..)) {
             self.cell(env, SCOPE, &self.games[self.selected].label, "", false);
+        } else if self.page == Page::Demo && self.selected == 0 {
+            self.cell(env, SCOPE, "Choose a game for demos", "", false);
         } else if self.page == Page::Games {
             self.cell(env, SCOPE, "Select a game or all games", "", false);
         } else {
@@ -339,6 +350,8 @@ impl Menu {
                         saved > 0,
                     );
                 }
+                Page::Demo => row(env, i, &short(&self.games[n + 1].label, 29), "›", true),
+                Page::Scripts(_) => row(env, i, &short(&self.scripts[n], 33), "›", true),
                 Page::Games => row(
                     env,
                     i,
@@ -396,6 +409,41 @@ impl Menu {
                 row(env, 1, "Save value", "Apply", true);
                 row(env, 2, "Clear text", "", false);
             }
+            Page::Demo if self.selected > 0 => {
+                let mode = profile.and_then(|p| p.get("demo")).map(String::as_str);
+                for (i, key) in [
+                    "Use inherited value",
+                    "Off",
+                    "Record time",
+                    "Record frames",
+                    "Play script",
+                    "Loop script",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let selected = match i {
+                        0 => mode.is_none(),
+                        4 => mode.is_some_and(|s| s.starts_with("Play:")),
+                        5 => mode.is_some_and(|s| s.starts_with("Loop:")),
+                        _ => mode == Some(*key),
+                    };
+                    row(
+                        env,
+                        i,
+                        key,
+                        if selected { "Selected" } else { "" },
+                        selected,
+                    );
+                }
+                if let Some((_, name)) = mode.and_then(|s| s.split_once(':')) {
+                    row(env, 6, &short(name, 34), "", true);
+                }
+            }
+            Page::Scripts(_) if self.scripts.is_empty() => {
+                row(env, 0, "No matching .jsonl files", "", false);
+                row(env, 1, "Copy scripts next to the options file.", "", false);
+            }
             Page::Reset(group) => {
                 row(
                     env,
@@ -412,6 +460,9 @@ impl Menu {
                 row(env, 2, "Cancel", "", false);
             }
             _ => {
+                if self.page == Page::Home {
+                    self.cell(env, FOOT, "Demos", "", true);
+                }
                 if self.offset > 0 {
                     self.cell(env, FOOT, "Previous", "", false);
                 }
@@ -484,6 +535,7 @@ impl Menu {
         self.error = None;
         if i == 0 {
             self.page = match old {
+                Page::Scripts(_) => Page::Demo,
                 Page::Values(g, _) => Page::Group(g),
                 Page::Edit(g, k) => Page::Values(g, k),
                 Page::Reset(Some(g)) => Page::Group(g),
@@ -492,7 +544,11 @@ impl Menu {
         } else if i == SCOPE && !matches!(old, Page::Edit(..) | Page::Games | Page::Reset(_)) {
             self.page = Page::Games;
         } else if i == FOOT {
-            self.offset = self.offset.saturating_sub(ROWS);
+            if old == Page::Home {
+                self.page = Page::Demo;
+            } else {
+                self.offset = self.offset.saturating_sub(ROWS);
+            }
         } else if i == FOOT + 2 && self.offset + ROWS < self.count() {
             self.offset += ROWS;
         } else if i == FOOT + 1 {
@@ -504,6 +560,41 @@ impl Menu {
         } else if (FIRST..FOOT).contains(&i) {
             let n = i - FIRST + self.offset;
             match old {
+                Page::Demo if self.selected == 0 => {
+                    self.select(n + 1);
+                    self.offset = 0;
+                }
+                Page::Demo if n < 4 => {
+                    let mode = [
+                        None,
+                        Some("Off"),
+                        Some("Record time"),
+                        Some("Record frames"),
+                    ][n];
+                    let mut data = self.data.clone();
+                    let p = data.entry(self.key().into()).or_default();
+                    if let Some(mode) = mode {
+                        p.insert("demo".into(), mode.into());
+                    } else {
+                        p.remove("demo");
+                    }
+                    self.persist(data);
+                }
+                Page::Demo if n == 4 || n == 5 => {
+                    let g = &self.games[self.selected];
+                    self.scripts = crate::demo::scripts(&g.app, &g.version);
+                    self.page = Page::Scripts(n == 5);
+                }
+                Page::Scripts(looping) if n < self.scripts.len() => {
+                    let mode = if looping { "Loop" } else { "Play" };
+                    let mut data = self.data.clone();
+                    data.entry(self.key().into())
+                        .or_default()
+                        .insert("demo".into(), format!("{mode}:{}", self.scripts[n]));
+                    if self.persist(data) {
+                        self.page = Page::Demo;
+                    }
+                }
                 Page::Home => self.page = Page::Group(n),
                 Page::Games => {
                     self.select(n);

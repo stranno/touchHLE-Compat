@@ -370,12 +370,20 @@ pub fn apply(data: &Profiles, scope: &str, o: &mut Options) {
     }
 }
 
-pub fn launch(app: &str, version: &str, o: &mut Options) {
+pub fn launch(app: &str, version: &str, o: &mut Options, args: &[String]) {
     match load() {
         Ok(data) => {
             apply(&data, GLOBAL, o);
             let key = scope(app, version);
             apply(&data, &key, o);
+            if !args
+                .iter()
+                .any(|a| a.starts_with("--replay=") || a.starts_with("--record="))
+            {
+                if let Some(mode) = data.get(&key).and_then(|p| p.get("demo")) {
+                    crate::demo::apply_picker(o, app, version, mode);
+                }
+            }
             if data.contains_key(GLOBAL) || data.contains_key(&key) {
                 echo!(
                     "Quick options: {app} {version}, network={}, Moonlight LAN={}",

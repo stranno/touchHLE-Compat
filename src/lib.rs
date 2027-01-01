@@ -362,7 +362,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
     }
     echo!();
 
-    quick::launch(app_id, bundle.bundle_version(), &mut options);
+    quick::launch(app_id, bundle.bundle_version(), &mut options, &option_args);
 
     // Apply command-line options
     for option_arg in option_args {

@@ -76,3 +76,28 @@ override, invalid input rejection, a custom multiplier, a category reset
 and saving via Return. Rust tests check every preset, invalid input and
 profile isolation after a disk round trip. Physical Android keyboard and
 Windows device tests are pending.
+
+## Input demos on experimental-input-replay
+
+Tap **Demos** on the home page and select a game if the global profile
+is active. The selection applies to one game version only and stays
+active across launches. Use **Off** to stop automatic recording or
+playback, or **Use inherited value** to restore the text configuration.
+
+* Record time and Record frames create a new Demo-<timestamp>.jsonl
+  in the user data directory on each launch. Release your fingers before
+  quitting. Check available storage when recording long sessions.
+* Play script and Loop script scan that directory for .jsonl files
+  matching the bundle identifier and version. On Android this is the
+  directory containing touchHLE_options.txt. Copy trusted scripts there
+  before choosing them. Select a filename, choose Done and launch the game.
+* The picker checks the header. Playback validates the full script at
+  launch. Missing files and mismatched headers fall back to live input.
+  A matching script can still depend on the exact starting save.
+* Frame timing disables frame generation for the demo session without
+  changing the saved display preference. Explicit --record or --replay
+  arguments bypass the demo selection. See [Input replay](input-replay.md).
+
+With both Moonlight and Pole Position examples installed, choosing
+Pole Position 1.0.0 showed only its two matching files. Selecting
+Pole-Position-Start.jsonl and launching from the icon loaded 17 events.
