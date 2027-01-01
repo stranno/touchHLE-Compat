@@ -166,3 +166,76 @@ least 150 ms between peaks. A later pickup played the same sound again.
 The queue log confirmed the stop completed each time. The corrected
 1.0.3 and 1.0.4 runs also produced one match each over ten seconds.
 The Windows and Android builds still need listening checks on devices.
+
+## Every second frame missing during movement
+
+[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53066267800)
+at `108b030a`. The reference recording pairs an iPod touch 4 on iOS 6.1.6
+with touchHLE. The level clock kept counting down while the scenery moved
+in much larger steps on the emulator. Camera motion and display persistence
+limit the precision of measurements on the filmed device.
+
+### Where the frame went
+
+1. The native static initializer stores 60 ms in `tickInterval`.
+   `_startMainLoop` schedules a repeating task with that period.
+   `TickerTask::run` calls `_tick` and requests a repaint. This gives
+   roughly 16.67 opportunities per second for a new game image.
+2. On the old build, a trace of timer callbacks and UIView drawing during
+   steady movement showed both running about every 60 ms. The expensive
+   and nearly empty drawing calls alternated. Counting compositor swaps
+   alone would have missed the problem.
+3. Each time `blobView` draws, it scales the current transform by (1, -1).
+   `GraphicsFlusher::commitFlush` draws into (0, -480, 320, 480). With the
+   vertical flip, this covers the visible 320 by 480 bitmap.
+4. touchHLE reused the layer's bitmap context and only tried to undo the
+   bounds translation. The flip survived. The next flip cancelled it,
+   putting the entire image below the visible rectangle. Even clearing
+   was affected by the previous transform. The player saw the old pixels
+   until the third pass.
+
+Commit `74f47b81` saves the graphics state before translating the layer
+bounds and restores it when the drawing delegate returns. This keeps the
+backing store reusable and prevents the transform leaking across passes.
+The ARM test `test_layer_drawing_state` flips a small UIView twice on
+successive displays. It failed on the old implementation and passed with
+the fix.
+
+Commit `108b030a` accelerates full clears of packed RGBA buffers and
+opaque 1:1 draws into those buffers. For a vertical flip it copies complete
+rows in reverse order. A transparent source pixel, global opacity below
+one, another blend mode, padding, clipping or an unsupported transform
+takes the existing rasterization path. The unit test covers both row
+orders and rejected inputs.
+
+### Local comparison
+
+Linux, Xvfb, Mesa llvmpipe, optimized emulator crate with temporary timing
+probes. In Training with tilt disabled, alternate left and right once per
+second for six seconds. Sample the same gameplay region excluding the
+clock and count changes in its pixel bytes. These are sample runs, subject
+to host load and capture timing. They measure visible content changes.
+
+| Game | Emulator | Changes in 6 s | Median interval |
+| --- | --- | ---: | ---: |
+| 1.0.8 | Before | 48 | 118.4 ms |
+| 1.0.8 | Fixed | 98 | 60.8 ms |
+| 1.0.3 | Fixed | 100 | 58.9 ms |
+| 1.0.4 | Fixed | 99 | 59.9 ms |
+
+The final build excludes the probes. The ARM CLI suite passed 118/118.
+The Rust suite passed 74 tests with the existing duplicate export failure
+for `__Block_object_dispose` in `no_duplicate_functions`.
+
+### Scope and device checks
+
+The game supplies the emulator with a finished bitmap. Drawing that
+bitmap more often repeats the same scene. Shortening the timer would also
+run game logic and input processing more often. Generating intermediate
+frames would require a separate interpolation strategy with potential
+latency and artifacts around sprites, text and camera motion. Neither
+the timer nor the game binary changed.
+
+On Windows and Android, hold a direction in Training and watch the floor
+tiles scroll. Compare the countdown against elapsed time. Check that the
+image stays upright through pause and resume. No special options required.
