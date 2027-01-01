@@ -728,7 +728,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())removeLastObject {
     let object = env.objc.borrow_mut::<ArrayHostObject>(this).array.pop().unwrap();
-    release(env, object)
+    // Moonlight Mahjong's Board resetUsingAnimation: reads intValue from
+    // the borrowed lastObject *after* popping it. Transfer the array's +1
+    // to the current pool for these numbers only. The pop is immediate.
+    if env.bundle.bundle_identifier() == "com.midnightmartian.moonlightmahjong"
+        && matches!(env.bundle.bundle_version(), "1.3" | "2.0.1" | "2.1.4")
+        && env.objc.get_known_class("NSNumber", &mut env.mem) == msg![env; object class]
+    {
+        autorelease(env, object);
+    } else {
+        release(env, object);
+    }
 }
 
 - (())removeAllObjects {
