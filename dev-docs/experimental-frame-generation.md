@@ -1,7 +1,7 @@
 # Experimental 2x frame generation
 
-[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53071729833)
-at `19de0cab`. This branch is separate from `ios2-compat`. No ROM or IPA
+[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53074418347)
+at `b653166d`. This branch is separate from `ios2-compat`. No ROM or IPA
 changes are needed. Use a separate Windows directory. Android installs as
 **touchHLE FG Experimental** (`org.touchhle.android.experimentalfg`) with
 its own files, settings and saves. Import the IPA there separately.
@@ -154,3 +154,80 @@ The ARM CLI suite passed 118/118. The Rust suite passed 79 tests with
 the same duplicate export check filtered out. A new regression test
 requires both a fixed one-pixel marker and the correct camera displacement
 beside it. Physical device validation of this revision is pending.
+
+## Overlap and confidence (b653166d)
+
+The previous build felt responsive on Windows and Android. The tester
+reported persistent distortion around buildings in de Blob and lane
+markings and curbs in Pole Position. Static pixel accuracy missed these
+moving features. Keep the feature experimental and preserve the original
+presentation as the default outside the two test profiles.
+
+Store all refined 8×8 vectors before warping (19,200 extra bytes at
+320×480). In a coherent pan, try a short local search on uncertain
+moving patches so foreground and background can scroll at different
+speeds. At a seam, compare the neighboring prediction within two pixels
+of the boundary. Switch when it reduces the luminance mismatch by more
+than eight levels. Preserve the camera prediction during a confident
+pan. This softens abrupt transitions without blurring the entire frame.
+
+If aligned samples still disagree by more than 32 levels without a
+coherent pan, use the unwarped current pixel, subject to border handling.
+This can reduce local smoothness. The first attempt used this fallback
+even during pans and increased large errors on city edges. Keep the
+aligned endpoint in that case. No extra frame is buffered. The search
+has no information about perspective, depth or hidden surfaces.
+
+### Moving detail and seam checks
+
+Repeat the withheld-frame check above against 19de0cab. Add 99 native
+frames from de Blob 1.0.8, Free Splash, Government block 16, alternating
+vertical input for six seconds near the buildings (97 predictions).
+Use the same inputs for both builds. These clips informed tuning and
+are not an independent validation set.
+
+| Scene | Large errors, full frame | Spurious edges at 8-pixel boundaries | Static errors |
+| --- | ---: | ---: | ---: |
+| de Blob Training | 276,744 → 272,637 | 17,340 → 15,572 | 10,768 → 10,812 |
+| de Blob city | 754,183 → 717,083 | 46,286 → 38,331 | 11,177 → 11,588 |
+| Pole Position | 685,734 → 663,728 | 27,149 → 12,810 | 215 → 217 |
+
+Count horizontal and vertical adjacent pixel pairs spanning a tile
+boundary where mean absolute RGB contrast is at most 8 in the reference
+and above 32 in the prediction. This catches false discontinuities and
+misplaced edges. It misses errors inside a tile and temporal flicker.
+Static errors increased slightly in all three clips.
+
+| Reference mask | Pixel samples | Large errors before → after |
+| --- | ---: | ---: |
+| City high-contrast edges | 425,171 | 136,793 → 136,723 |
+| Red road details | 289,229 | 166,452 → 163,911 |
+| Bright road details | 382,517 | 188,055 → 184,416 |
+
+Masks approximate moving features. In the 320×480 bottom-up city
+capture, sample x=15–304 and y=110–354, excluding x=118–201 combined
+with y=194–283. Require a red-channel change above 30 to the right or
+above. For the upright 480×320 race, sample rows 136–279 excluding
+columns 184–294 from row 205 down. Select red pixels with R > 115 and
+R − G > 50, then bright pixels with R and G > 145 among the rest.
+The latter includes both stripes and curbs. The improvement on building
+edges is negligible despite fewer grid discontinuities.
+
+Using the same adjacent-pair CPU timing method after compilation finished,
+the five-run medians in milliseconds were 2.195 → 2.396 (Training),
+2.392 → 2.551 (city) and 1.682 → 1.782 (race). Device readback and
+presentation costs remain unmeasured for this revision. The ARM suite
+passed 118/118. The Rust suite passed 80 tests with the existing duplicate
+export check filtered out. A new synthetic test checks a 12-pixel
+foreground displacement over an 8-pixel pan.
+
+A GPU implementation could keep images on the device and parallelize
+the search. Porting the same predictions would retain the same ambiguity
+at occlusions. The internal GLES 1.1 interface would need a programmable
+path and fallback with validation on both desktop and mobile drivers.
+
+Repeating the six-second Linux smoke tests yielded 189 image changes
+in Training (30.0 ms median interval) and 328 in qualifying (18.3 ms).
+These single-run counts are consistent with the earlier FG samples.
+They do not measure input latency. Windows and Android feedback on this
+revision is pending.
