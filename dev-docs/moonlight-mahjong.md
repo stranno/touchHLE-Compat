@@ -70,7 +70,7 @@ the score changed from 0 to 10. These checks cover initial interaction only.
 
 The ARM TestApp passed 123 checks including array copying, lookup, sorting,
 scanner position, processor count and rounding. Rust tests cover both turn
-directions, a straight segment and version matching. 91 library tests passed.
+directions, a straight segment and version matching. 92 library tests passed.
 The excluded no_duplicate_functions test previously reported __Block_object_dispose,
 already exported by both src/libc/blocks.rs and src/objc.rs at 859daab3.
 
@@ -248,9 +248,8 @@ are needed. The alias option alone does not grant network access.
   inherited the current board and scored another pair. All three showed
   1/1/1. A separate two-player run with automatic names and general
   network access confirmed discovery and a synchronized red dragon pair.
-* The user confirmed the earlier help and layout fixes. LAN testing on
-  separate physical devices, completing rounds and long sessions remain
-  pending. The 1.3 Scramble mode has not been exercised separately.
+* The user confirmed the help and layout fixes and reported successful
+  LAN play. Round completion and extended sessions remain unverified.
 * Use a trusted network. Discovery and gameplay are unauthenticated.
   No Internet matchmaking, encryption, relay, Game Center, Bluetooth or
   native iOS interoperability is provided. Guest Wi-Fi isolation can
@@ -260,6 +259,70 @@ are needed. The alias option alone does not grant network access.
 * Check both logs for "LAN browsing", "LAN service", "LAN discovered",
   "LAN TCP connected" and "LAN accepted". Some Wi-Fi adapters, VPNs and
   mobile power-saving modes can affect discovery. Keep both games active.
+
+## Start Over after a match
+
+The user confirmed LAN play and reported a second failure during a
+round. Start Over replays the original deal. New Shuffle deals a fresh
+board, so testing that option never exercised the failing path.
+
+In 2.0.1, restarting before removing any tiles worked. Removing a pair
+first reproduced a missing Objective-C class at the same return address
+(0x476d) in both Untimed Puzzle and the host of a Scramble game when the
+guest requested the reset. A client losing its host can start a server
+of its own, which can make the original failure look like a network error.
+
+The loop in `-[Board resetUsingAnimation:]` borrows the last NSNumber
+from a mutable array, pops it, then sends it `intValue` to look up the tile.
+The pop released the array's ownership immediately. With no remaining
+owner, the next message used an already deallocated object. The 1.3 and
+2.1.4 binaries contain the same ordering. The observed behavior does not
+establish how a specific version of Apple's Foundation kept such numbers
+alive.
+
+For the three full builds, `removeLastObject` now transfers the release of
+an NSNumber to the current autorelease pool. The array shrinks immediately
+and the loop can read the number until the pool drains. The compatibility
+exception applies to numeric pops throughout those builds. Other objects
+and other apps keep immediate release. The lifetime fix does
+not change network messages or game rules.
+
+### Scramble requester synchronization
+
+After the lifetime fix, a second problem was visible when a guest asked
+to restart after the host had scored. The host restored the board but
+the requesting guest could keep the old tiles and tally. The in-game
+help says that Start Over restarts Scramble for everyone.
+
+The Scramble client skips its own reset and sends a request. The host
+then calls `broadcastMessageToRemoteClients:excludingClientName:` with
+the requester's name. The compatibility hook passes a nil exclusion for
+that single call so the original broadcaster includes the requester.
+The app still builds, sends and handles the reset message. The hook
+requires an active LAN host in the run loop, the correct bundle, version,
+guest method entry, selector and Thumb return address. It makes no
+changes to the IPA. A differently linked executable can miss this check.
+
+| Build | Broadcast entry | Scramble return | Puzzle return (unchanged) |
+| --- | --- | --- | --- |
+| 1.3 | 0x18b50 | 0x1a8dd | 0x1a973 |
+| 2.0.1 | 0x17350 | 0x15e31 | 0x15ecf |
+
+### Regression checks
+
+* In 1.3, 2.0.1 and 2.1.4, removing a pair in solo play and using Start
+  Over restored the tiles without aborting. For 2.1.4 switch from the
+  default Tilebot Scramble to Puzzle to expose Start Over. The test
+  used two North winds in Mini Temple.
+* In two local Scramble instances of each version, the host scored and
+  the guest requested Start Over. Both counters returned to zero and
+  the rendered board regions matched pixel for pixel. Host-initiated
+  resets also worked. In 1.3 the guest scored after the first reset and
+  the host then restarted the same deal again.
+* Update both players, especially the host. For a guest-initiated
+  Scramble reset the host log should include
+  "LAN Scramble reset includes the requesting player".
+  Repeat on physical devices. Long sessions remain untested.
 
 ## Switching builds
 
