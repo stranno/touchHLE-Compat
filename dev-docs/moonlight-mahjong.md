@@ -1,8 +1,8 @@
 # Moonlight Mahjong
 
 **Partial compatibility.** The three full builds below reach a playable board.
-The gear opens Options and Back to Game resumes play. Some submenus still
-fail, including Layout in 2.0.1. See the device checks below.
+The gear opens Options and Back to Game resumes play. Local tests also
+cover the 2.x help reader and layout picker. See the device checks below.
 
 ## Builds examined
 
@@ -68,9 +68,9 @@ version. All three builds passed their welcome pages and removed a matching
 pair. In 1.3, Undo restored the pair and dragging moved the board. In 2.1.4
 the score changed from 0 to 10. These checks cover initial interaction only.
 
-The ARM TestApp passed 120 checks including array copying, lookup, sorting,
+The ARM TestApp passed 121 checks including array copying, lookup, sorting,
 scanner position, processor count and rounding. Rust tests cover both turn
-directions, a straight segment and version matching. 87 library tests passed.
+directions, a straight segment and version matching. 89 library tests passed.
 The remaining no_duplicate_functions test reports __Block_object_dispose,
 already exported by both src/libc/blocks.rs and src/objc.rs at 859daab3.
 
@@ -113,11 +113,52 @@ values. Back to Game dismisses the modal and returns to the existing board.
 | 2.0.1 | Change Highlighting, return to Options, select Egg Nebula under Background, reopen Options and confirm the value. Scroll down to Other Settings. |
 | 2.1.4 | Open Options, enter Highlighting, go back and dismiss to the welcome page over the live board. |
 
+### How to Play / About This App and Layout (2.x)
+
+The two rows push different controllers. Opening the gear successfully
+only exercises the parent table. Each child creates more UIKit objects
+when first displayed.
+
+**Help.** The 2.0.1 iPhone app opens a bundled HTML index named
+`iPad_about.htm`. It builds a toolbar and loads local documents through
+UIWebView. The emulator lacked the controls and a way to display these
+files with networking disabled. Local file requests now resolve inside
+the emulated filesystem. The reader lays out text in a scrolling view,
+makes links to adjacent HTML pages tappable and tracks navigation history.
+The toolbar uses the game's actions. The navigation bar stays above the
+content so Back can return to Options independently of document history.
+
+This is a small UTF-8 help reader. It supports a title query, skips images
+and CSS, and does not execute JavaScript or open external sites. The text
+and buttons may look different from Safari. Sharing is unsupported.
+
+**Layout.** Unlike the 1.3 picker, 2.0.1 creates a UISearchBar. Allocating
+that missing class stopped emulation before the list appeared. The new
+control forwards edits and cancellation to the game's delegate, which
+filters its own data. Drawing the picker also needs Core Graphics color
+access. CGColorGetComponents exposes stable guest memory for the lifetime
+of a color. CGContextSetFillColor reads components according to the current
+fill color space, including grayscale. This lets the game draw its rows
+and thumbnails without replacing its selection or board generation logic.
+
+**Local checks on Linux with software graphics and isolated saves**
+
+* 2.0.1 opened Controls from the index, scrolled the text and navigated
+  back and forward. Back returned to Options. Filtering for `castle`
+  and choosing Castle 1 dealt a new 144-tile board.
+* 2.1.4 opened Puzzle Strategy. Selecting a layout in Scramble prompted
+  a switch to Relaxation and the loss of the current round. Accepting
+  reached a board after a warning that a solution was not guaranteed.
+  Completing that board was outside this check.
+* Rust tests cover local links and rejected targets. The ARM URL test
+  checks both file URL spellings, rejection of a remote authority and
+  request construction without a network connection.
+
 ### Boundaries and device checks
 
-* **Avoid Layout on 2.0.1.** That screen allocates UISearchBar, which still
-  stops emulation. The 1.3 layout picker has no such dependency in this test.
-  The 2.1.4 picker has not been validated.
+* On Android and Windows open Controls, scroll and try the history arrows.
+  Return to Options, open Layout, type `castle` and cancel the search.
+  Check that all rows return. Only choose a new board on a disposable round.
 * Rows are built eagerly without recycling. All taps in a cell currently
   go to the row. Embedded switches, sliders and text fields therefore cannot
   be assumed to work. Full editing, search, animations and system styling
