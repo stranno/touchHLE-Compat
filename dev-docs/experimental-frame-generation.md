@@ -1,7 +1,7 @@
 # Experimental 2x frame generation
 
-[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53074418347)
-at `b653166d`. This branch is separate from `ios2-compat`. No ROM or IPA
+[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53077113428)
+at `0b4cc58d`. This branch is separate from `ios2-compat`. No ROM or IPA
 changes are needed. Use a separate Windows directory. Android installs as
 **touchHLE FG Experimental** (`org.touchhle.android.experimentalfg`) with
 its own files, settings and saves. Import the IPA there separately.
@@ -231,3 +231,71 @@ in Training (30.0 ms median interval) and 328 in qualifying (18.3 ms).
 These single-run counts are consistent with the earlier FG samples.
 They do not measure input latency. Windows and Android feedback on this
 revision is pending.
+
+## Temporal coherence only (0b4cc58d)
+
+After the third revision the tester reported substantially fewer artifacts
+in de Blob, an especially noticeable improvement in Pole Position and no
+perceptible change in latency. Keep that build as the comparison point.
+This experiment changes only CPU motion selection. Profiles, timing,
+resolution, the 2x target and presentation order stay the same.
+
+* Keep one previous camera displacement. During a coherent pan, check
+  this additional candidate against the current pair on both six-pixel
+  and five-pixel sampling grids. It must win or tie on both. A periodic
+  pattern can make two directions indistinguishable. In that case the
+  previous direction can help, but can also conceal a genuine reversal
+  until distinct visual evidence appears.
+* Keep one independent estimate per 8×8 patch at the same screen location
+  (19,200 bytes at 320×480). Skip local history when entering or leaving a
+  pan, reversing it or changing its displacement by more than five pixels
+  in Manhattan distance. Reject local vectors that point against the new
+  estimate. Skip good matches and recheck ambiguous ones against both real
+  inputs. Allow up to 20 extra levels of total absolute luminance error
+  across 25 samples, with a strict total below 400. Store the estimate
+  before the local tie-break so that a local choice cannot reinforce itself.
+* Repeated refreshes do not advance history. Clear it on a rejected cut,
+  missed timing window, overlapping presentation, size change, unsupported
+  dimensions or failed capture. No generated image enters motion search.
+  No additional source frame or wait is required.
+
+### Comparison with b653166d
+
+Use the same native captures and held-out predictions as above. For
+triples at stride two, keep separate odd and even histories so the hidden
+frame cannot leak into its own prediction. For each channel and screen
+position, compare the signed prediction error with its previous value
+in the same stream. Sum absolute changes, skipping the first prediction
+per stream. Lower variation can indicate steadier reconstruction, but
+a consistently wrong prediction can also be steady.
+
+| Clip | Change in summed error variation | Large errors | Spurious grid edges | CPU ms per adjacent pair |
+| --- | ---: | ---: | ---: | ---: |
+| Training | −0.03% | 272,637 → 272,574 | 15,572 → 15,561 | 2.269 → 2.266 |
+| Race | −0.47% | 663,728 → 663,359 | 12,810 → 12,903 | 1.705 → 1.722 |
+| City | −0.12% | 717,083 → 716,673 | 38,331 → 38,271 | 2.426 → 2.445 |
+
+The same Linux timing method used five alternating runs. Tiny timing
+differences may be noise. An additional 94 withheld predictions near
+the city entrance showed 211,470 → 211,521 large errors. Results are
+mixed, including more spurious grid edges in the race.
+
+Compare both generated outputs directly at normal source spacing.
+The share of pixels differing by more than 32 levels of mean absolute
+RGB difference averaged 0.008% in Training, 0.056% in the race and
+0.040% in the city. One city midpoint accounted for 3,166 of the 6,012
+changed samples there. This measures how often the output differs,
+not whether a change looks better.
+
+All nine FG tests passed, including a 32-pixel periodic texture with
+two valid directions, a clear reversal on the first changed pair,
+repeated refreshes, a timing gap and a cut. The ARM suite passed
+118/118 and the Rust suite passed 83 tests with the existing duplicate
+export check filtered out.
+
+Single six-second Linux smoke tests recorded 183 image changes in Training
+(30.9 ms median interval) and 334 in qualifying (17.9 ms). These runs
+cannot establish a latency difference. Compare against b653166d with the
+same resolution and settings. Watch the building edges as the direction
+reverses and the lane markings on a straight. Check for a brief pull in
+the previous direction. Windows and Android feedback is pending.
