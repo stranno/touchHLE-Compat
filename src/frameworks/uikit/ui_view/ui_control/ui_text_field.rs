@@ -470,6 +470,6 @@ pub fn handle_return(env: &mut Environment, text_field: id) {
         .register_host_selector("textFieldShouldReturn:".to_string(), &mut env.mem);
     if msg![env; delegate respondsToSelector:sel] {
         log_dbg!("handle_return");
-        () = msg![env; delegate textFieldShouldReturn:text_field];
+        let _: bool = msg![env; delegate textFieldShouldReturn:text_field];
     }
 }

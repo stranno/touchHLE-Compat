@@ -24,7 +24,7 @@ use crate::frameworks::uikit::ui_view::ui_control::ui_button::{
     UIButtonTypeCustom, UIButtonTypeRoundedRect,
 };
 use crate::frameworks::uikit::ui_view::ui_control::{
-    UIControlEventTouchUpInside, UIControlEventValueChanged, UIControlStateNormal,
+    UIControlEventTouchUpInside, UIControlStateNormal,
 };
 use crate::fs::BundleData;
 use crate::image::Image;
@@ -32,14 +32,16 @@ use crate::mem::Ptr;
 use crate::objc::{id, msg, msg_class, nil, objc_classes, release, ClassExports, HostObject};
 use crate::options::Options;
 use crate::paths;
-use crate::window::DeviceOrientation;
 use crate::Environment;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+mod quick_menu;
+
 struct AppInfo {
+    bundle_id: String,
+    version: String,
     path: PathBuf,
     display_name: String,
     icon: Option<Image>,
@@ -49,7 +51,7 @@ struct AppInfo {
     icon_ui_image: Option<id>,
 }
 
-pub fn app_picker(options: Options) -> Result<(PathBuf, Vec<String>), String> {
+pub fn app_picker(options: Options) -> Result<PathBuf, String> {
     let apps_dir = paths::user_data_base_path().join(paths::APPS_DIR);
 
     let apps: Result<Vec<AppInfo>, String> = if !apps_dir.is_dir() {
@@ -115,6 +117,8 @@ fn enumerate_apps(apps_dir: &Path) -> Result<Vec<AppInfo>, std::io::Error> {
         };
 
         apps.push(AppInfo {
+            bundle_id: bundle.bundle_identifier().into(),
+            version: bundle.bundle_version().into(),
             path: app_path,
             display_name,
             icon,
@@ -136,19 +140,7 @@ struct AppPickerDelegateHostObject {
     copyright_prev: bool,
     copyright_next: bool,
     quick_options_show: bool,
-    quick_options_hide: bool,
-    scale_hack_default: bool,
-    scale_hack1: bool,
-    scale_hack2: bool,
-    scale_hack3: bool,
-    scale_hack4: bool,
-    orientation_default: bool,
-    orientation_portrait_upside_down: bool,
-    orientation_landscape_left: bool,
-    orientation_landscape_right: bool,
-    analog_stick_tilt_controls: Option<bool>,
-    network: Option<bool>,
-    fullscreen: Option<bool>,
+    quick_button: id,
 }
 impl HostObject for AppPickerDelegateHostObject {}
 
@@ -195,47 +187,12 @@ const CLASSES: ClassExports = objc_classes! {
 - (())quickOptionsShow {
     env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).quick_options_show = true;
 }
-- (())quickOptionsHide {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).quick_options_hide = true;
+- (bool)textFieldShouldReturn:(id)sender {
+    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).quick_button = sender;
+    true
 }
-- (())scaleHackDefault {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).scale_hack_default = true;
-}
-- (())scaleHack1 {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).scale_hack1 = true;
-}
-- (())scaleHack2 {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).scale_hack2 = true;
-}
-- (())scaleHack3 {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).scale_hack3 = true;
-}
-- (())scaleHack4 {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).scale_hack4 = true;
-}
-- (())orientationDefault {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).orientation_default = true;
-}
-- (())orientationPortraitUpsideDown {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).orientation_portrait_upside_down = true;
-}
-- (())orientationLandscapeLeft {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).orientation_landscape_left = true;
-}
-- (())orientationLandscapeRight {
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).orientation_landscape_right = true;
-}
-- (())analogStickTiltControls:(id)switch { // UISwitch*
-    let switch_state: bool = msg![env; switch isOn];
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).analog_stick_tilt_controls = Some(switch_state);
-}
-- (())network:(id)switch { // UISwitch*
-    let switch_state: bool = msg![env; switch isOn];
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).network = Some(switch_state);
-}
-- (())fullscreen:(id)switch { // UISwitch*
-    let switch_state: bool = msg![env; switch isOn];
-    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).fullscreen = Some(switch_state);
+- (())quickTap:(id)sender {
+    env.objc.borrow_mut::<AppPickerDelegateHostObject>(this).quick_button = sender;
 }
 
 - (())openFileManager {
@@ -275,7 +232,7 @@ const CLASSES: ClassExports = objc_classes! {
 fn show_app_picker_gui(
     options: Options,
     apps: Result<Vec<AppInfo>, String>,
-) -> Result<(PathBuf, Vec<String>), String> {
+) -> Result<PathBuf, String> {
     let icon = {
         let bytes: &[u8] = match crate::branding() {
             "" => include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/icon.png")),
@@ -304,8 +261,7 @@ fn show_app_picker_gui(
 fn app_picker_inner(
     env: &mut Environment,
     mut apps: Result<Vec<AppInfo>, String>,
-) -> (PathBuf, Vec<String>) {
-    let mut option_args = Vec::new();
+) -> PathBuf {
     // Note that objects are generally not released in this code, because they
     // don't need to be: the entire Environment is thrown away at the end.
 
@@ -526,52 +482,8 @@ fn app_picker_inner(
     let mut copyright_info_stuff = setup_copyright_info(env, delegate, main_view, app_frame);
     let mut copyright_info_page_idx = 0;
 
-    let quick_options_stuff = setup_quick_options(env, delegate, main_view, app_frame);
-    let mut quick_options_scale_hack: Option<NonZeroU32> = None;
-    let mut quick_options_fullscreen: Option<()> = None;
-    let mut quick_options_orientation: Option<DeviceOrientation> = None;
-    let mut quick_options_analog_stick_tilt_controls = true;
-    let mut quick_options_network = false;
-
-    fn update_quick_option_buttons(env: &mut Environment, buttons: &[id], selected_idx: usize) {
-        for (idx, &button) in buttons.iter().enumerate() {
-            let color: id = if idx == selected_idx {
-                msg_class![env; UIColor magentaColor]
-            } else {
-                msg_class![env; UIColor grayColor]
-            };
-            () = msg![env; button setBackgroundColor:color];
-        }
-    }
-    fn update_scale_hack_buttons(env: &mut Environment, buttons: &[id], value: Option<NonZeroU32>) {
-        update_quick_option_buttons(env, buttons, value.map_or(0, |v| v.get() as usize));
-    }
-    fn update_orientation_buttons(
-        env: &mut Environment,
-        buttons: &[id],
-        value: Option<DeviceOrientation>,
-    ) {
-        update_quick_option_buttons(
-            env,
-            buttons,
-            value.map_or(0, |v| match v {
-                DeviceOrientation::LandscapeLeft => 1,
-                DeviceOrientation::LandscapeRight => 2,
-                DeviceOrientation::PortraitUpsideDown => 3,
-                _ => panic!(),
-            }),
-        );
-    }
-    update_scale_hack_buttons(
-        env,
-        &quick_options_stuff.scale_hack_buttons,
-        quick_options_scale_hack,
-    );
-    update_orientation_buttons(
-        env,
-        &quick_options_stuff.orientation_buttons,
-        quick_options_orientation,
-    );
+    let mut quick = quick_menu::Menu::new(env, delegate, main_view, app_frame.size,
+        apps.as_deref().unwrap_or_default());
 
     () = msg![env; window makeKeyAndVisible];
 
@@ -644,111 +556,14 @@ fn app_picker_inner(
                 copyright_info_page_idx,
             );
         } else if std::mem::take(&mut host_obj.quick_options_show) {
-            () = msg![env; (quick_options_stuff.main_view) setHidden:false];
-        } else if std::mem::take(&mut host_obj.quick_options_hide) {
-            () = msg![env; (quick_options_stuff.main_view) setHidden:true];
-        } else if std::mem::take(&mut host_obj.scale_hack_default) {
-            quick_options_scale_hack = None;
-            update_scale_hack_buttons(
-                env,
-                &quick_options_stuff.scale_hack_buttons,
-                quick_options_scale_hack,
-            );
-        } else if std::mem::take(&mut host_obj.scale_hack1) {
-            quick_options_scale_hack = Some(NonZeroU32::new(1).unwrap());
-            update_scale_hack_buttons(
-                env,
-                &quick_options_stuff.scale_hack_buttons,
-                quick_options_scale_hack,
-            );
-        } else if std::mem::take(&mut host_obj.scale_hack2) {
-            quick_options_scale_hack = Some(NonZeroU32::new(2).unwrap());
-            update_scale_hack_buttons(
-                env,
-                &quick_options_stuff.scale_hack_buttons,
-                quick_options_scale_hack,
-            );
-        } else if std::mem::take(&mut host_obj.scale_hack3) {
-            quick_options_scale_hack = Some(NonZeroU32::new(3).unwrap());
-            update_scale_hack_buttons(
-                env,
-                &quick_options_stuff.scale_hack_buttons,
-                quick_options_scale_hack,
-            );
-        } else if std::mem::take(&mut host_obj.scale_hack4) {
-            quick_options_scale_hack = Some(NonZeroU32::new(4).unwrap());
-            update_scale_hack_buttons(
-                env,
-                &quick_options_stuff.scale_hack_buttons,
-                quick_options_scale_hack,
-            );
-        } else if std::mem::take(&mut host_obj.orientation_default) {
-            quick_options_orientation = None;
-            update_orientation_buttons(
-                env,
-                &quick_options_stuff.orientation_buttons,
-                quick_options_orientation,
-            );
-        } else if std::mem::take(&mut host_obj.orientation_portrait_upside_down) {
-            quick_options_orientation = Some(DeviceOrientation::PortraitUpsideDown);
-            update_orientation_buttons(
-                env,
-                &quick_options_stuff.orientation_buttons,
-                quick_options_orientation,
-            );
-        } else if std::mem::take(&mut host_obj.orientation_landscape_left) {
-            quick_options_orientation = Some(DeviceOrientation::LandscapeLeft);
-            update_orientation_buttons(
-                env,
-                &quick_options_stuff.orientation_buttons,
-                quick_options_orientation,
-            );
-        } else if std::mem::take(&mut host_obj.orientation_landscape_right) {
-            quick_options_orientation = Some(DeviceOrientation::LandscapeRight);
-            update_orientation_buttons(
-                env,
-                &quick_options_stuff.orientation_buttons,
-                quick_options_orientation,
-            );
-        } else if let Some(enabled) = std::mem::take(&mut host_obj.analog_stick_tilt_controls) {
-            quick_options_analog_stick_tilt_controls = enabled;
-        } else if let Some(enabled) = std::mem::take(&mut host_obj.network) {
-            quick_options_network = enabled;
-        } else if let Some(fullscreen) = std::mem::take(&mut host_obj.fullscreen) {
-            quick_options_fullscreen = match fullscreen {
-                false => None,
-                true => Some(()),
-            };
+            quick.show(env);
+        } else if host_obj.quick_button != nil {
+            let sender = std::mem::take(&mut host_obj.quick_button);
+            quick.tap(env, sender);
         }
     };
 
-    // Apply user-specified overrides
-    if let Some(scale_hack) = quick_options_scale_hack {
-        option_args.push(format!("--scale-hack={}", scale_hack.get()));
-    }
-    if let Some(orientation) = quick_options_orientation {
-        option_args.push(
-            match orientation {
-                DeviceOrientation::LandscapeLeft => "--landscape-left",
-                DeviceOrientation::LandscapeRight => "--landscape-right",
-                DeviceOrientation::PortraitUpsideDown => "--upside-down",
-                _ => todo!(),
-            }
-            .to_string(),
-        );
-    }
-    if let Some(()) = quick_options_fullscreen {
-        option_args.push("--fullscreen".to_string());
-    }
-    if !quick_options_analog_stick_tilt_controls {
-        option_args.push("--disable-analog-stick-tilt-controls".to_string());
-    }
-    if quick_options_network {
-        option_args.push("--allow-network-access".to_string());
-    }
-
-    // Return the environment so some parts of it can be salvaged.
-    (app_path, option_args)
+    app_path
 }
 
 const ICON_SIZE: CGSize = CGSize {
@@ -1258,168 +1073,4 @@ fn change_copyright_page(
 
     () = msg![env; prev_page_button setHidden:(page_idx == 0)];
     () = msg![env; next_page_button setHidden:(Some(page_idx) == *last_page_idx)];
-}
-
-struct QuickOptionsStuff {
-    main_view: id,
-    scale_hack_buttons: [id; 5],
-    orientation_buttons: [id; 4],
-}
-
-fn setup_quick_options(
-    env: &mut Environment,
-    delegate: id,
-    super_view: id,
-    app_frame: CGRect,
-) -> QuickOptionsStuff {
-    // UIView*
-    let main_frame = CGRect {
-        origin: CGPoint { x: 0.0, y: 0.0 },
-        size: app_frame.size,
-    };
-
-    // Container for all the other stuff
-
-    let main_view: id = msg_class![env; UIView alloc];
-    let main_view: id = msg![env; main_view initWithFrame:main_frame];
-    // TODO: Isn't white the default?
-    let bg_color: id = msg_class![env; UIColor whiteColor];
-    () = msg![env; main_view setBackgroundColor:bg_color];
-    // This main_view is hidden until the copyright info button is tapped.
-    () = msg![env; main_view setHidden:true];
-    () = msg![env; super_view addSubview:main_view];
-
-    let divider = 40.0;
-
-    // Close button
-    {
-        let button_frame = CGRect {
-            origin: CGPoint {
-                x: main_frame.size.width - 30.0,
-                y: 10.0,
-            },
-            size: CGSize {
-                width: 20.0,
-                height: 20.0,
-            },
-        };
-
-        let button: id = msg_class![env; UIButton buttonWithType:UIButtonTypeRoundedRect];
-        let text = ns_string::get_static_str(env, "×");
-        () = msg![env; button setTitle:text forState:UIControlStateNormal];
-        () = msg![env; button setFrame:button_frame];
-        // FIXME: manually calling layoutSubviews shouldn't be needed?
-        () = msg![env; button layoutSubviews];
-
-        let label: id = msg![env; button titleLabel];
-        let font: id = msg_class![env; UIFont systemFontOfSize:(30.0 as CGFloat)];
-        () = msg![env; label setFont:font];
-
-        let selector = env.objc.lookup_selector("quickOptionsHide").unwrap();
-        () = msg![env; button addTarget:delegate
-                                 action:selector
-                       forControlEvents:UIControlEventTouchUpInside];
-        () = msg![env; main_view addSubview:button];
-    }
-
-    enum RowKind {
-        Label(&'static str),
-        Buttons(&'static [(&'static str, &'static str)]),
-        Switch(&'static str, bool),
-    }
-    let rows = [
-        RowKind::Label("Scale hack"),
-        RowKind::Buttons(&[
-            ("Default", "scaleHackDefault"),
-            ("Off", "scaleHack1"),
-            ("2×", "scaleHack2"),
-            ("3×", "scaleHack3"),
-            ("4×", "scaleHack4"),
-        ]),
-        RowKind::Label("Orientation"),
-        RowKind::Buttons(&[
-            ("Default", "orientationDefault"),
-            ("←", "orientationLandscapeLeft"),
-            ("→", "orientationLandscapeRight"),
-            ("↓", "orientationPortraitUpsideDown"),
-        ]),
-        RowKind::Label("Network access"),
-        RowKind::Switch("network:", false),
-        RowKind::Label("Use analog sticks for tilt controls"),
-        RowKind::Switch("analogStickTiltControls:", true),
-        // ---- (divider for stuff skipped below)
-        RowKind::Label("Fullscreen (override)"),
-        RowKind::Switch("fullscreen:", false),
-    ];
-    let rows_len_full = rows.len();
-    let rows = if crate::window::Window::rotatable_fullscreen() {
-        // Fullscreen option doesn't make sense on always-fullscreen platforms
-        &rows[..rows.len() - 2]
-    } else {
-        &rows[..]
-    };
-
-    let mut button_rows = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
-        let row_center = divider
-            + ((1 + i) as CGFloat)
-                * ((main_frame.size.height - divider) / ((rows_len_full + 1) as CGFloat));
-
-        match *row {
-            RowKind::Label(text) => {
-                let frame = CGRect {
-                    origin: CGPoint {
-                        x: 0.0,
-                        y: row_center - 30.0 / 2.0,
-                    },
-                    size: CGSize {
-                        width: main_frame.size.width,
-                        height: 30.0,
-                    },
-                };
-
-                let label: id = msg_class![env; UILabel alloc];
-                let label: id = msg![env; label initWithFrame:frame];
-                let text = ns_string::get_static_str(env, text);
-                () = msg![env; label setText:text];
-                () = msg![env; label setTextAlignment:UITextAlignmentCenter];
-                () = msg![env; main_view addSubview:label];
-            }
-            RowKind::Buttons(buttons) => {
-                button_rows.push(make_button_row(
-                    env,
-                    delegate,
-                    main_view,
-                    main_frame.size,
-                    row_center,
-                    buttons,
-                    /* font_size: */ None,
-                ));
-            }
-            RowKind::Switch(selector, default_state) => {
-                let switch_frame = CGRect {
-                    origin: CGPoint {
-                        x: main_frame.size.width / 2.0 - 94.0 / 2.0,
-                        y: row_center - 27.0 / 2.0,
-                    },
-                    size: Default::default(),
-                };
-
-                let switch: id = msg_class![env; UISwitch alloc];
-                let switch: id = msg![env; switch initWithFrame:switch_frame];
-                () = msg![env; switch setOn:default_state];
-                let selector = env.objc.lookup_selector(selector).unwrap();
-                () = msg![env; switch addTarget:delegate
-                                         action:selector
-                               forControlEvents:UIControlEventValueChanged];
-                () = msg![env; main_view addSubview:switch];
-            }
-        }
-    }
-
-    QuickOptionsStuff {
-        main_view,
-        scale_hack_buttons: button_rows[0][..].try_into().unwrap(),
-        orientation_buttons: button_rows[1][..].try_into().unwrap(),
-    }
 }

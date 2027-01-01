@@ -29,6 +29,7 @@
 mod log;
 mod diagnostics;
 mod demo;
+mod quick;
 mod frame_timing;
 mod abi;
 mod audio;
@@ -216,9 +217,7 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         echo!(
             "No app specified, opening app picker. Use the --help flag to see command-line usage."
         );
-        let (bundle_path, mut extra_options) = environment::app_picker::app_picker(options)?;
-        option_args.append(&mut extra_options);
-        bundle_path
+        environment::app_picker::app_picker(options)?
     };
 
     // When PowerShell does tab-completion on a directory, for some reason it
@@ -362,6 +361,8 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
         ),
     }
     echo!();
+
+    quick::launch(app_id, bundle.bundle_version(), &mut options);
 
     // Apply command-line options
     for option_arg in option_args {
