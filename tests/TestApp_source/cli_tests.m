@@ -6788,6 +6788,37 @@ cleanup:
 
 // clang-format off
 #ifndef DEFINE_ME_WHEN_BUILDING_ON_MACOS
+// A view may change the CTM without undoing it at the end of drawRect:.
+@interface FlipTestView : UIView {
+@public
+  int draws;
+  CGFloat verticalScale[2];
+}
+@end
+
+@implementation FlipTestView
+- (void)drawRect:(CGRect)rect {
+  CGContextRef ctx = UIGraphicsGetCurrentContext();
+  CGContextScaleCTM(ctx, 1, -1);
+  if (draws < 2)
+    verticalScale[draws] = CGContextGetCTM(ctx).d;
+  draws++;
+}
+@end
+
+static int test_layer_drawing_state(void) {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  FlipTestView *view = [[FlipTestView alloc] initWithFrame:CGRectMake(0, 0, 4, 4)];
+  for (int i = 0; i < 2; i++) {
+    [[view layer] setNeedsDisplay];
+    [[view layer] displayIfNeeded];
+  }
+  int result = view->draws == 2 && view->verticalScale[0] == view->verticalScale[1] ? 0 : -1;
+  [view release];
+  [pool drain];
+  return result;
+}
+
 static int test_view_animation_switch(void) {
   BOOL initial = [UIView areAnimationsEnabled];
   [UIView setAnimationsEnabled:NO];
@@ -6842,6 +6873,7 @@ struct {
 #ifndef DEFINE_ME_WHEN_BUILDING_ON_MACOS
     // below tests are failing on macOS,
     // so we skip them
+    FUNC_DEF(test_layer_drawing_state),
     FUNC_DEF(test_view_animation_switch),
     FUNC_DEF(test_file_streams),
     FUNC_DEF(test_getcwd_chdir),

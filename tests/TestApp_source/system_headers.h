@@ -374,6 +374,7 @@ void CGContextSetRGBFillColor(CGContextRef c, CGFloat r, CGFloat g, CGFloat b,
 void CGContextFillRect(CGContextRef c, CGRect rect);
 void CGContextSetBlendMode(CGContextRef c, CGBlendMode mode);
 void CGContextTranslateCTM(CGContextRef c, CGFloat tx, CGFloat ty);
+CGAffineTransform CGContextGetCTM(CGContextRef c);
 void CGContextScaleCTM(CGContextRef c, CGFloat sx, CGFloat sy);
 void CGContextRotateCTM(CGContextRef c, CGFloat angle);
 
@@ -418,6 +419,8 @@ CFTimeInterval CACurrentMediaTime();
 - (void)setToValue:(id)value;
 @end
 @interface CALayer : NSObject
+- (void)setNeedsDisplay;
+- (void)displayIfNeeded;
 - (void)setAffineTransform:(CGAffineTransform)transform;
 - (void)setAnchorPoint:(CGPoint)point;
 - (void)setCornerRadius:(CGFloat)radius;
