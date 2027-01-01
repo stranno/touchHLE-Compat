@@ -68,16 +68,15 @@ version. All three builds passed their welcome pages and removed a matching
 pair. In 1.3, Undo restored the pair and dragging moved the board. In 2.1.4
 the score changed from 0 to 10. These checks cover initial interaction only.
 
-The ARM TestApp passed 121 checks including array copying, lookup, sorting,
+The ARM TestApp passed 123 checks including array copying, lookup, sorting,
 scanner position, processor count and rounding. Rust tests cover both turn
-directions, a straight segment and version matching. 89 library tests passed.
-The remaining no_duplicate_functions test reports __Block_object_dispose,
+directions, a straight segment and version matching. 91 library tests passed.
+The excluded no_duplicate_functions test previously reported __Block_object_dispose,
 already exported by both src/libc/blocks.rs and src/objc.rs at 859daab3.
 
 On Windows and Android, check orientation, readable help, matching, dragging,
-two-finger controls where available and sound. Level completion, persistence of an entire game and network features
-remain unverified. The 2.1.4 loader still warns about __dispatch_main_q and
-_kCFStreamPropertyShouldCloseNativeSocket.
+two-finger controls where available and sound. Level completion and persistence of an entire game
+remain unverified. See the local multiplayer checks below.
 
 ## Options and navigation
 
@@ -97,7 +96,7 @@ values. Back to Game dismisses the modal and returns to the existing board.
 * 1.3 draws the board in landscape but presents portrait-only options.
   The presentation remembers the previous orientation for dismissal.
   Game Type starts Bonjour discovery even for a solo player. The offline
-  browser reports no peers. Hosting and joining games are unsupported.
+  browser reports no peers. See below for opt-in local games.
 * The 2.0.1 background picker uses single-line labels with automatic font
   fitting. UILabel now uses the same fitting code as the earlier NSString
   fix. The game receives the selected row and applies the background.
@@ -169,6 +168,98 @@ and thumbnails without replacing its selection or board generation logic.
   device returns to the correct orientation. No special flags are required.
 * The ARM test reloads a two-section table twice and checks the subview count,
   hit testing inside and outside rows, and lookup by section and row.
+
+## Local multiplayer (experimental)
+
+Use **matching full builds** on a trusted private IPv4 LAN. Both 1.3 and
+2.0.1 expose Game Type and request the same Bonjour service type. Discovery
+is separated by CFBundleVersion. In 2.1.4 Game Mode offers Game Center
+and Bluetooth instead. Those transports are outside this implementation.
+
+1. Enable **Network access** in the touchHLE picker on each device before
+   starting the game. This grants general network access. For LAN only,
+   leave that switch off and use the per-app option below instead.
+2. Open the gear and select **Game Type**. On one device choose
+   **Multiplayer Scramble** or **Multiplayer Puzzle** under **Host a Local
+   Network Game**. Start with a disposable round.
+3. On the other devices wait for **Game on "..."** under **Join a Local
+   Network Game** and tap the host. Finish any welcome prompts.
+4. In Scramble, take turns removing pairs. Each pair should disappear on
+   every screen and increase the matching player's tally. Puzzle gives
+   each player a separate copy. Watch the opponent thumbnail for changes.
+5. Choose Untimed Puzzle to leave. The game can promote disconnected
+   clients to hosts. Rejoin one of them manually to continue together.
+
+Optional entries for touchHLE_options.txt (one per device, replace any
+existing line for the same bundle or merge its options)
+
+```text
+com.midnightmartian.moonlightmahjong: --moonlight-lan --moonlight-name=Wing
+```
+
+If broadcast is filtered, on the joining device substitute the host's
+private IPv4 address for the example below. The host can keep automatic
+discovery. The address also limits incoming peers on that device.
+
+```text
+com.midnightmartian.moonlightmahjong: --moonlight-lan=192.168.1.20 --moonlight-name=Watch
+```
+
+Names default to a per-session PlayerXXXX alias. Use different names on
+each device. A shared "iPhone" name originally left the client showing
+"No other players" despite receiving the board. No hardware identifiers
+are needed. The alias option alone does not grant network access.
+
+### How the emulator connects players
+
+* The game asks NSNetServiceBrowser to look for
+  `_moonlightmahjong._tcp.`. The old browser always returned an empty
+  list. For these versions, touchHLE sends an IPv4 UDP query to port
+  45821 once a second during discovery. Compatible hosts answer directly.
+  Entries expire after five seconds without a response. This implements
+  the required Bonjour callbacks between touchHLE instances using a
+  private discovery protocol. Native Bonjour clients cannot discover it.
+* The original host code asks for an IPv4 CFSocket with an accept callback.
+  It used to receive NULL. Error reporting could then fail on the missing
+  NSError description. A successful bind now reports TCP port 45822 to
+  the guest via a Darwin sockaddr. Only local IPv4 sources that recently
+  queried the matching service can enter the accept callback. One host
+  per machine can use these ports at a time.
+* The game creates paired input and output streams from the accepted
+  handle or resolved service. The main run loop drives nonblocking I/O
+  notifications. The app owns the rules, login, board generation, move
+  validation and scores. No screen sharing or input mirroring is involved.
+* The first client message exposed a second layer of problems. The game
+  requests XML property lists (100), while touchHLE only wrote binary
+  plists (200). With XML enabled the host received the first 279 bytes,
+  then failed on an empty mutable buffer. The client also needed to
+  remove the sent bytes. NSMutableData now supports this queue behavior,
+  including overlapping replacements. NSData can extract a received frame.
+
+### Test coverage and limits
+
+* Linux processes with independent saves, software graphics and real
+  sockets on the same machine. The 1.3 Puzzle test showed both names and
+  opponent thumbnails. Closing the host produced the game's lost connection
+  alert and promoted the remaining client to host.
+* In 2.0.1 Puzzle a client removed a pair of three-dot tiles. The host
+  received the move and updated its thumbnail. In Scramble two players
+  scored one pair each. A third joined via a directed loopback query,
+  inherited the current board and scored another pair. All three showed
+  1/1/1. A separate two-player run with automatic names and general
+  network access confirmed discovery and a synchronized red dragon pair.
+* The user confirmed the earlier help and layout fixes. LAN testing on
+  separate physical devices, completing rounds and long sessions remain
+  pending. The 1.3 Scramble mode has not been exercised separately.
+* Use a trusted network. Discovery and gameplay are unauthenticated.
+  No Internet matchmaking, encryption, relay, Game Center, Bluetooth or
+  native iOS interoperability is provided. Guest Wi-Fi isolation can
+  prevent both discovery and TCP connections. A directed query helps
+  with broadcast filtering only. On Windows allow the emulator on private
+  networks. No router port forwarding is required.
+* Check both logs for "LAN browsing", "LAN service", "LAN discovered",
+  "LAN TCP connected" and "LAN accepted". Some Wi-Fi adapters, VPNs and
+  mobile power-saving modes can affect discovery. Keep both games active.
 
 ## Switching builds
 
