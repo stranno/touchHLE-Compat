@@ -55,6 +55,46 @@ pub(crate) fn player(env: &mut Environment) -> id {
     }
     state(env).player
 }
+
+// Moonlight saves UIDevice.name even during offline play. Loading that save
+// bypasses UIDevice entirely, so peers can both claim to be "iPhone".
+pub(super) fn restore_player(env: &mut Environment, root: &mut plist::Value) {
+    if !enabled(env) {
+        return;
+    }
+    let alias = player(env);
+    let name = ns_string::to_rust_string(env, alias);
+    if update_identity(root, &name, env.options.moonlight_name.is_some()) {
+        log!("LAN applied player alias to saved Moonlight identity");
+    }
+}
+
+fn update_identity(root: &mut plist::Value, alias: &str, explicit: bool) -> bool {
+    use plist::Value;
+    let Some(save) = root.as_dictionary_mut() else {
+        return false;
+    };
+    let Some(old) = save.get("networkPlayerName").and_then(Value::as_string) else {
+        return false;
+    };
+    // Refresh generated names too, including when a save was copied.
+    let generated = old
+        .strip_prefix("Player")
+        .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !explicit && !generated && old != "iPhone" && !old.is_empty() {
+        return false;
+    }
+    let Some(local) = save.get_mut("myPlayer").and_then(Value::as_dictionary_mut) else {
+        return false;
+    };
+    if !matches!(local.get("name"), Some(Value::String(_))) {
+        return false;
+    }
+    local.insert("name".into(), Value::String(alias.into()));
+    save.insert("networkPlayerName".into(), Value::String(alias.into()));
+    true
+}
+
 fn allowed(env: &Environment, ip: IpAddr) -> bool {
     let IpAddr::V4(a) = ip else { return false };
     (a.is_private() || a.is_loopback() || a.is_link_local())
@@ -562,7 +602,32 @@ fn is_scramble_reset(version: &str, entry: u32, lr: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_scramble_reset, matching_name};
+    use super::{is_scramble_reset, matching_name, update_identity};
+    #[test]
+    fn saved_identity_tracks_the_session_without_resetting_progress() {
+        use plist::{Dictionary, Value};
+        let mut local = Dictionary::new();
+        local.insert("name".into(), Value::String("iPhone".into()));
+        local.insert("wins".into(), Value::Integer(7.into()));
+        let mut dict = Dictionary::new();
+        dict.insert("networkPlayerName".into(), Value::String("iPhone".into()));
+        let mut save = Value::Dictionary(dict);
+        let incomplete = save.clone();
+        assert!(!update_identity(&mut save, "PC", true));
+        assert_eq!(save, incomplete);
+        save.as_dictionary_mut()
+            .unwrap()
+            .insert("myPlayer".into(), Value::Dictionary(local));
+        for (alias, explicit) in [("Player1234", false), ("PlayerBEEF", false), ("PC", true)] {
+            assert!(update_identity(&mut save, alias, explicit));
+            let d = save.as_dictionary().unwrap();
+            assert_eq!(d["networkPlayerName"].as_string(), Some(alias));
+            let p = d["myPlayer"].as_dictionary().unwrap();
+            assert_eq!(p["name"].as_string(), Some(alias));
+            assert_eq!(p["wins"].as_signed_integer(), Some(7));
+        }
+        assert!(!update_identity(&mut save, "Player0001", false));
+    }
 
     #[test]
     fn only_scramble_resets_include_the_requester() {

@@ -113,7 +113,7 @@ pub(super) fn deserialize_plist_from_file(
         return nil;
     };
 
-    let root = match Value::from_reader(Cursor::new(bytes)) {
+    let mut root = match Value::from_reader(Cursor::new(bytes)) {
         Ok(root) => root,
         Err(err) => {
             log_dbg!("Couldn't parse plist, returning nil: {}", err);
@@ -128,6 +128,10 @@ pub(super) fn deserialize_plist_from_file(
     if !array_expected && root.as_dictionary().is_none() {
         log_dbg!("Plist root is not dictionary, returning nil.");
         return nil;
+    }
+
+    if path.file_name() == Some("savedGame.plist") {
+        super::ns_net_service_browser::restore_player(env, &mut root);
     }
 
     // Note: The top-most container mutability may change
