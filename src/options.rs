@@ -78,6 +78,10 @@ pub struct Options {
     pub movie_rotation_file: Option<String>,
     pub movie_rotation: u16,
     pub fps_limit: Option<f64>,
+    pub record: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
+    pub replay_loop: bool,
+    pub demo_frames: bool,
     pub force_composition: bool,
     pub network_access: bool,
     pub moonlight_name: Option<String>,
@@ -136,6 +140,10 @@ impl Default for Options {
             movie_rotation_file: None,
             movie_rotation: 0,
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
+            record: None,
+            replay: None,
+            replay_loop: false,
+            demo_frames: false,
             force_composition: false,
             network_access: false,
             moonlight_name: None,
@@ -385,6 +393,16 @@ impl Options {
                     .ok_or_else(|| "Invalid value for --fps-limit=".to_string())?;
                 self.fps_limit = Some(limit);
             }
+        } else if let Some(path) = arg.strip_prefix("--record=") {
+            if path.is_empty() { return Err("Missing recording path".into()); }
+            self.record = Some(path.into());
+        } else if let Some(path) = arg.strip_prefix("--replay=") {
+            if path.is_empty() { return Err("Missing replay path".into()); }
+            self.replay = Some(path.into());
+        } else if arg == "--replay-loop" {
+            self.replay_loop = true;
+        } else if arg == "--demo-frames" {
+            self.demo_frames = true;
         } else if arg == "--force-composition" {
             self.force_composition = true;
         } else if let Some(name) = arg.strip_prefix("--moonlight-name=") {

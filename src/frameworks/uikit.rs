@@ -108,7 +108,11 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
     use crate::window::TextInputEvent;
 
     // NSRunLoop will never call this function in headless mode.
+    env.framework_state.demo.tick();
     while let Some(event) = env.window_mut().pop_event() {
+        if !env.framework_state.demo.live(&event) {
+            continue;
+        }
         match event {
             Event::Quit => {
                 echo!("User requested quit, exiting.");
@@ -170,7 +174,15 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
         }
     }
 
+    while let Some(event) = env.framework_state.demo.next_touch() {
+        ui_touch::handle_event(env, event);
+    }
     let orientation = ui_device::poll_orientation(env);
     let acceleration = ui_accelerometer::handle_accelerometer(env);
-    orientation.into_iter().chain(acceleration).min()
+    env.framework_state.demo.finish_tick();
+    orientation
+        .into_iter()
+        .chain(acceleration)
+        .chain(env.framework_state.demo.deadline())
+        .min()
 }

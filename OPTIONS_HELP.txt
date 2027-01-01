@@ -318,6 +318,17 @@ Other options:
         on title-menu button actions. Respects the app's MuteSFX preference.
         Disabled by default; no effect on other apps.
 
+    --record=run.jsonl [--demo-frames]
+        Record guest touches and accelerometer input to a new file.
+        Default timing uses elapsed milliseconds. --demo-frames counts
+        presented frames and requires frame generation to be disabled.
+
+    --replay=run.jsonl [--replay-loop]
+        Replay a matching app and version, then restore live input.
+        Looping repeats inputs without restoring the initial game state.
+        Relative paths use the touchHLE user data directory. Experimental.
+        See dev-docs/input-replay.md for the format and examples.
+
     --frame-generation=2
     --frame-generation=off
         Experimental motion-compensated midpoint frames (default off).

@@ -851,6 +851,7 @@ unsafe fn present_renderbuffer(env: &mut Environment) {
     // Draw the quad
     present_frame(gles, viewport, rotation_matrix, virtual_cursor_visible_at);
 
+    env.framework_state.demo.present(gles, viewport);
     if env.options.print_distinct_fps {
         env.framework_state.core_animation.output.sample(gles, viewport);
     }

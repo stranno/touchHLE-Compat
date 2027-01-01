@@ -719,6 +719,18 @@ impl Environment {
             panic_cell: Rc::new(Cell::new(None)),
         };
 
+        if env.options.record.is_some()
+            || env.options.replay.is_some()
+            || env.options.demo_frames
+            || env.options.replay_loop
+        {
+            env.framework_state.demo = crate::demo::Demo::open(
+                &env.options,
+                env.bundle.bundle_identifier(),
+                env.bundle.bundle_version(),
+            )?;
+        }
+
         if env.options.dumping_options.any() {
             env.dump_file =
                 Some(std::fs::File::create(&env.options.dumping_file).map_err(|e| e.to_string())?);

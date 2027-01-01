@@ -28,6 +28,7 @@
 #[macro_use]
 mod log;
 mod diagnostics;
+mod demo;
 mod frame_timing;
 mod abi;
 mod audio;

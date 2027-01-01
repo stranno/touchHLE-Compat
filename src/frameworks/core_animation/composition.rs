@@ -414,6 +414,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
             present_frame_args.1,
             present_frame_args.2,
         );
+        env.framework_state.demo.present(gles.as_mut(), present_frame_args.0);
         if env.options.print_distinct_fps {
             env.framework_state.core_animation.output.sample(gles.as_mut(), present_frame_args.0);
         }
@@ -959,6 +960,7 @@ pub(crate) fn present_shared_renderbuffer(
             gles.MatrixMode(gles11::MODELVIEW);
             gles.LoadIdentity();
             present_frame(gles.as_mut(), viewport, rotation, cursor);
+            env.framework_state.demo.present(gles.as_mut(), viewport);
             if env.options.print_distinct_fps {
                 env.framework_state.core_animation.output.sample(gles.as_mut(), viewport);
             }
