@@ -67,8 +67,8 @@ callback order, object identity, shallow fields and separate ownership.
 The local harness used Clang -Wno-error=implicit-function-declaration for
 unrelated GUI test declarations. All 124 ARM checks passed. The Rust suite
 passed 96 tests with one existing duplicate export failure
-(`__Block_object_dispose`). Physical controls, audible sound, later missions
-and extended play on Windows and Android remain unverified.
+(`__Block_object_dispose`). These local checks did not cover physical
+controls, audible sound or mission progression.
 
 ## Restarting after leaving the main menu
 
@@ -110,8 +110,10 @@ ranges still use a host assertion, not a guest NSRangeException.
   climb and fly right past the first buildings. Both builds reproduced
   the missing selector on Linux with simulated tilt.
 * With the fix, both builds flew past the buildings and back toward
-  the helipad. This checks scrolling in both directions. The original
-  Android device and mission completion remain unverified.
+  the helipad. This checks scrolling in both directions.
+* After the fix (8f413c5c), the Android tester completed four missions on
+  Hard and reported responsive flight controls. The scrolling crash did
+  not recur during that run. Later missions remain unverified.
 * The ARM test test_NSMutableArray_removeObjectsInRange reproduced the
   missing selector before the fix. It checks the reported tail removal,
   duplicate references, survivor order, ownership, empty and full ranges.
