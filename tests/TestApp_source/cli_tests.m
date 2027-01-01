@@ -6040,6 +6040,30 @@ int test_NSKeyedArchiver_encodeIntForKey() {
 }
 @end
 
+int test_keyed_archive_nil_and_literal_null() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSMutableData *data = [NSMutableData data];
+  NSString *level = [NSString stringWithUTF8String:"currentLevelState"];
+  NSString *name = [NSString stringWithUTF8String:"name"];
+  NSString *literal = [NSString stringWithUTF8String:"$null"];
+  NSKeyedArchiver *writer =
+      [[NSKeyedArchiver alloc] initForWritingWithMutableData:data];
+  [writer encodeObject:nil forKey:level];
+  [writer encodeObject:literal forKey:name];
+  [writer finishEncoding];
+  [writer release];
+
+  NSKeyedUnarchiver *reader =
+      [[NSKeyedUnarchiver alloc] initForReadingWithData:data];
+  id state = [reader decodeObjectForKey:level];
+  NSString *text = [reader decodeObjectForKey:name];
+  [reader finishDecoding];
+  [reader release];
+  int result = state != nil ? -1 : (![text isEqualToString:literal] ? -2 : 0);
+  [pool drain];
+  return result;
+}
+
 int test_finishDecoding_and_NSCopyObject() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSMutableData *data = [NSMutableData data];
@@ -7155,6 +7179,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_keyed_archive_nil_and_literal_null),
     FUNC_DEF(test_finishDecoding_and_NSCopyObject),
     FUNC_DEF(test_NSKeyedArchiver_NSKeyedUnarchiver),
     FUNC_DEF(test_NSKeyedArchiver_NSDictionary_of_NSArray_of_NSStrings),

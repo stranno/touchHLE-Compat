@@ -220,6 +220,7 @@ typedef double NSTimeInterval;
 
 @interface NSKeyedArchiver : NSCoder
 - (id)initForWritingWithMutableData:(NSMutableData *)data;
+- (void)encodeObject:(id)object forKey:(NSString *)key;
 - (void)encodeBool:(BOOL)value forKey:(NSString *)key;
 - (void)encodeFloat:(float)value forKey:(NSString *)key;
 - (void)finishEncoding;

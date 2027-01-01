@@ -69,3 +69,24 @@ unrelated GUI test declarations. All 124 ARM checks passed. The Rust suite
 passed 96 tests with one existing duplicate export failure
 (`__Block_object_dispose`). Physical controls, audible sound, later missions
 and extended play on Windows and Android remain unverified.
+
+## Restarting after leaving the main menu
+
+On 8b23de7e, quit from the main menu without starting a mission and launch
+again. Both 1.0 and 1.2 produced the same 360-byte Documents/latestGameState
+as the Windows 1.2 report. Both failed on the next launch with an NSString
+receiving timeEnum. The earlier paused-flight test missed this path because
+it always saved a real LevelState.
+
+The archive is valid. Both currentLevelState and highScoreUserName reference
+UID 0, the reserved "$null" entry in the keyed archive object table.
+NSKeyedUnarchiver previously materialized that entry as an NSString.
+Sending timeEnum to nil should return zero. Sending it to a string triggers
+an unrecognized selector. Decode the sentinel as nil and preserve literal
+"$null" strings stored at other UIDs. No save migration or deletion is needed.
+
+Retested with separate copies of the reported sandbox on Linux. Both builds
+opened the menu, exited, reopened it and started Corporate Pickup on Normal.
+Existing in-flight archives also resumed in both builds. The ARM regression
+test test_keyed_archive_nil_and_literal_null failed before the fix and passed
+afterwards, alongside the 124 existing checks.

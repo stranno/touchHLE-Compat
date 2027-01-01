@@ -311,6 +311,9 @@ fn unarchive_key(env: &mut Environment, unarchiver: id, key: Uid) -> id {
 
     let item = &objects[key.get() as usize];
     let new_object = match item {
+        // NSKeyedArchiver reserves UID 0 for nil. The same text at any
+        // other index is an ordinary NSString and must survive a round trip.
+        Value::String(s) if key.get() == 0 && s == "$null" => nil,
         // The most general kind of item: a dictionary that contains the info
         // needed to invoke `initWithCoder:` on a class implementing NSCoding.
         Value::Dictionary(dict) => {
