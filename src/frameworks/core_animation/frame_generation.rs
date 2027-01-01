@@ -19,6 +19,7 @@ pub(super) struct Generator {
     new_luma: Vec<u8>,
     last_change: Option<Instant>,
     until: Option<Instant>,
+    history: History,
     stats: Stats,
 }
 
@@ -45,6 +46,9 @@ impl Generator {
             || !(64..=1024).contains(&height)
             || width * height > 512 * 512
         {
+            self.last_change = None;
+            self.until = None;
+            self.history.reset();
             log_once!(
                 "Frame generation bypassed for unsupported dimensions. Try native resolution."
             );
@@ -77,6 +81,7 @@ impl Generator {
         if gl.GetError() != gl::NO_ERROR {
             self.last_change = None;
             self.until = None;
+            self.history.reset();
             log_once!("Frame generation capture failed");
             return None;
         }
@@ -130,14 +135,22 @@ impl Generator {
                 ..a
             };
             self.middle.resize(self.capture.len(), 0);
-            if interpolate(a, b, &self.previous, &self.capture, &mut self.middle)
-                && self.middle != self.previous
+            if interpolate(
+                a,
+                b,
+                &self.previous,
+                &self.capture,
+                &mut self.middle,
+                &mut self.history,
+            ) && self.middle != self.previous
                 && self.middle != self.capture
             {
                 self.stats.generated += 1;
                 // Round to the nearest 60 Hz refresh, allowing for jitter.
                 self.until = Some(now + dt / 2 - Duration::from_millis(8));
             }
+        } else {
+            self.history.reset();
         }
         std::mem::swap(&mut self.previous, &mut self.capture);
         self.capture.resize(self.previous.len(), 0);
@@ -199,7 +212,27 @@ impl Plane<'_> {
     }
 }
 
-fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bool {
+#[derive(Default)]
+struct History {
+    pan: Option<Motion>,
+    patches: Vec<Motion>,
+}
+
+impl History {
+    fn reset(&mut self) {
+        self.pan = None;
+        self.patches.clear();
+    }
+}
+
+fn interpolate(
+    a: Plane,
+    b: Plane,
+    old: &[u8],
+    new: &[u8],
+    out: &mut [u8],
+    history: &mut History,
+) -> bool {
     // Estimate a common scroll vector first. Use sparse interior samples
     // so fixed HUD elements at the screen edges have less influence.
     let global_cost = |(dx, dy): Motion, stride: usize| {
@@ -251,12 +284,24 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
     let samples = (a.w - 36).div_ceil(6) * (a.h - 36).div_ceil(6);
     // Large residuals after alignment suggest a cut.
     if best > samples as u32 * 36 {
+        history.reset();
         return false;
     }
 
     // Bias ambiguous tiles towards the common scroll. A stationary
     // foreground still wins when its residual is substantially lower.
     let pan = best * 3 < stationary * 2;
+    // A repeating texture can give opposite displacements identical
+    // scores. Keep the prior pan only if it still wins or ties on two
+    // sampling grids. A clear reversal takes effect on this pair.
+    if let (Some(prior), true) = (history.pan, pan) {
+        if prior != camera
+            && global_cost(prior, 6) <= best
+            && global_cost(prior, 5) <= global_cost(camera, 5)
+        {
+            camera = prior;
+        }
+    }
     let cols = a.w.div_ceil(16);
     let mut field = vec![(0, 0); cols * a.h.div_ceil(16)];
     for ty in (0..a.h).step_by(16) {
@@ -295,6 +340,16 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
 
     let stride = a.w.div_ceil(8);
     let mut refined = vec![(0, 0); stride * a.h.div_ceil(8)];
+    // Ignore local hints across pan transitions and abrupt speed changes.
+    let current = pan.then_some(camera);
+    let reuse = history.patches.len() == refined.len()
+        && match (history.pan, current) {
+            (None, None) => true,
+            (Some((x, y)), Some((u, v))) => x * u + y * v > 0 && (x - u).abs() + (y - v).abs() <= 5,
+            _ => false,
+        };
+    history.pan = current;
+    history.patches.resize(refined.len(), (0, 0));
     // Reconsider each quadrant using matches from the surrounding
     // blocks. Select an actual vector instead of averaging across an edge.
     for ty in (0..a.h).step_by(8) {
@@ -349,7 +404,24 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
                     }
                 }
             }
-            refined[ty / 8 * stride + tx / 8] = v;
+            let k = ty / 8 * stride + tx / 8;
+            // Save the independent estimate before applying the hint. A
+            // local tie cannot perpetuate an old choice indefinitely.
+            let prior = std::mem::replace(&mut history.patches[k], v);
+            if reuse && prior != v && score >= 25 && prior.0 * v.0 + prior.1 * v.1 >= 0 {
+                if score == u32::MAX {
+                    score = a.cost(b, x, y, v, 2);
+                }
+                if score >= 25 {
+                    let cost = a.cost(b, x, y, prior, 2);
+                    // Allow less than one extra luminance level on average
+                    // across 25 samples. Reject poor and opposing matches.
+                    if cost <= score + 20 && cost < 400 {
+                        v = prior;
+                    }
+                }
+            }
+            refined[k] = v;
         }
     }
 
@@ -579,6 +651,77 @@ mod tests {
         assert_eq!(fg.middle[(130 * 320 + 175) * 4], 255);
         assert_eq!(fg.middle[(130 * 320 + 214) * 4], 0);
     }
+    #[test]
+    fn ambiguous_scroll_retains_direction() {
+        let stripes = |shift: usize| {
+            (0..96 * 96)
+                .flat_map(|i| {
+                    let v = (((i % 96 + 96 - shift) % 32) * 7 + i / 96 % 23) as u8;
+                    [v, v, v, 255]
+                })
+                .collect::<Vec<_>>()
+        };
+        // +16 and -16 produce identical endpoints but different midpoints.
+        for dx in [-16, 16] {
+            let mut fg = Generator {
+                size: (96, 96),
+                capture: stripes(0),
+                ..Default::default()
+            };
+            let t = Instant::now();
+            assert!(!fg.advance(t));
+            fg.history.pan = Some((dx, 0));
+            fg.capture = stripes(16);
+            assert!(fg.advance(t + Duration::from_millis(60)));
+            let expected = stripes((32 + dx / 2) as usize);
+            let row = (48 * 96 + 16) * 4..(48 * 96 + 80) * 4;
+            assert_eq!(fg.middle[row.clone()], expected[row]);
+        }
+    }
+
+    #[test]
+    fn reverse_without_drag_and_forget_after_gap() {
+        let mut fg = Generator {
+            size: (96, 96),
+            capture: frame(0),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        assert!(!fg.advance(t));
+        for (ms, shift, dx) in [(60, 8, 8), (120, 16, 8), (180, 8, -8)] {
+            fg.capture = frame(shift);
+            assert!(fg.advance(t + Duration::from_millis(ms)));
+            assert_eq!(fg.history.pan, Some((dx, 0)));
+            let expected = frame((shift as i32 - dx / 2) as usize);
+            let row = (48 * 96 + 16) * 4..(48 * 96 + 80) * 4;
+            assert_eq!(fg.middle[row.clone()], expected[row]);
+            fg.capture = frame(shift);
+            assert!(!fg.advance(t + Duration::from_millis(ms + 40)));
+            assert!(!fg.history.patches.is_empty());
+        }
+        fg.capture = frame(0);
+        assert!(!fg.advance(t + Duration::from_millis(400)));
+        assert!(fg.history.patches.is_empty() && fg.history.pan.is_none());
+    }
+
+    #[test]
+    fn cut_clears_motion() {
+        let mut fg = Generator {
+            size: (96, 96),
+            capture: frame(0),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        fg.advance(t);
+        fg.capture = frame(8);
+        assert!(fg.advance(t + Duration::from_millis(60)));
+        fg.capture = frame(8);
+        fg.advance(t + Duration::from_millis(100));
+        fg.capture = vec![255; 96 * 96 * 4];
+        assert!(!fg.advance(t + Duration::from_millis(120)));
+        assert!(fg.history.patches.is_empty() && fg.history.pan.is_none());
+    }
+
     #[test]
     fn skip_duplicates_fast_sources_gaps_and_cuts() {
         let mut fg = Generator {
