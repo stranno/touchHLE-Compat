@@ -823,13 +823,21 @@ pub fn handle_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
     let &mut AudioQueueHostObject {
         callback_proc,
         callback_user_data,
-        is_running,
         ..
     } = host_object;
 
-    for buffer_ref in buffers_to_reuse.drain(..) {
+    for buffer_ref in buffers_to_reuse {
+        // A callback can request a drain at EOF. Asking for another refill
+        // after that can make the player loop back to the start of the clip.
+        if State::get(&mut env.framework_state)
+            .audio_queues
+            .get(&in_aq)
+            .is_none_or(|queue| queue.is_running != AudioQueueIsRunning::Running)
+        {
+            break;
+        }
         log_dbg!(
-            "Recyling buffer {:?} for queue {:?}. Calling callback {:?} with user data {:?}.",
+            "Recycling buffer {:?} for queue {:?}. Calling callback {:?} with user data {:?}.",
             buffer_ref,
             in_aq,
             callback_proc,
@@ -839,47 +847,33 @@ pub fn handle_audio_queue(env: &mut Environment, in_aq: AudioQueueRef) {
         let () = callback_proc.call_from_host(env, (callback_user_data, in_aq, buffer_ref));
     }
 
-    // Push new buffers etc.
-
-    _ = prime_audio_queue(env, in_aq);
-
-    let context = env
-        .framework_state
-        .audio_toolbox
-        .make_al_context_current(&mut env.openal_manager);
-
-    if is_running != AudioQueueIsRunning::Stopped {
+    // A callback may also stop or dispose the queue synchronously.
+    let Some(queue) = State::get(&mut env.framework_state)
+        .audio_queues
+        .get_mut(&in_aq)
+    else {
+        return;
+    };
+    if queue.is_running == AudioQueueIsRunning::Stopping && queue.buffer_queue.is_empty() {
+        log_dbg!("Completed asynchronous stop for queue {:?}", in_aq);
+        finish_stopping_audio_queue(env, in_aq);
+    } else if queue.is_running != AudioQueueIsRunning::Stopped && !queue.buffer_queue.is_empty() {
+        // This includes data submitted before an asynchronous stop that did
+        // not fit into the initial OpenAL buffer window.
+        _ = prime_audio_queue(env, in_aq);
+        let context = env
+            .framework_state
+            .audio_toolbox
+            .make_al_context_current(&mut env.openal_manager);
         unsafe {
-            let mut al_source_state = 0;
-            context.GetSourcei(al_source, al::AL_SOURCE_STATE, &mut al_source_state);
+            let mut source_state = 0;
+            context.GetSourcei(al_source, al::AL_SOURCE_STATE, &mut source_state);
             assert!(context.GetError() == 0);
-            // Source probably ran out data and needs restarting
-            // TODO: We currently have to do this even when touchHLE is not
-            // lagging, because we're not ensuring OpenAL always has at least
-            // one buffer it hasn't processed yet. We need to change our queue
-            // handling.
-            if al_source_state == al::AL_STOPPED {
+            if source_state == al::AL_STOPPED {
                 context.SourcePlay(al_source);
+                assert!(context.GetError() == 0);
                 log_dbg!("Restarted OpenAL source for queue {:?}", in_aq);
             }
-        }
-    }
-
-    if is_running == AudioQueueIsRunning::Stopping {
-        let mut al_source_state = 0;
-        unsafe {
-            context.GetSourcei(al_source, al::AL_SOURCE_STATE, &mut al_source_state);
-            assert!(context.GetError() == 0);
-        }
-
-        // If OpenAL still says the source is stopped, it must have run out of
-        // data, and therefore it's time to complete the "asynchronous stop".
-        if al_source_state == al::AL_STOPPED {
-            log_dbg!(
-                "OpenAL source stopped for queue {:?}, completing asynchronous stop.",
-                in_aq
-            );
-            finish_stopping_audio_queue(env, in_aq);
         }
     }
 
