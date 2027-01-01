@@ -293,6 +293,8 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
         }
     }
 
+    let stride = a.w.div_ceil(8);
+    let mut refined = vec![(0, 0); stride * a.h.div_ceil(8)];
     // Reconsider each quadrant using matches from the surrounding
     // blocks. Select an actual vector instead of averaging across an edge.
     for ty in (0..a.h).step_by(8) {
@@ -329,6 +331,36 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
                     score = error;
                 }
             }
+            // Parallax can shift roof and ground textures at different
+            // speeds. Refine only uncertain moving patches in a coherent pan.
+            if pan && score > 75 && v != (0, 0) {
+                for step in [4, 2, 1] {
+                    let base = v;
+                    for (i, j) in [(-step, 0), (step, 0), (0, -step), (0, step)] {
+                        let test = (base.0 + i, base.1 + j);
+                        let e = a.cost(b, x, y, test, 2);
+                        if e + 25 < score {
+                            score = e;
+                            v = test;
+                        }
+                    }
+                    if score < 50 {
+                        break;
+                    }
+                }
+            }
+            refined[ty / 8 * stride + tx / 8] = v;
+        }
+    }
+
+    for ty in (0..a.h).step_by(8) {
+        for tx in (0..a.w).step_by(8) {
+            let k = ty / 8 * stride + tx / 8;
+            let v = refined[k];
+            let left = if tx > 0 { refined[k - 1] } else { v };
+            let right = if tx + 8 < a.w { refined[k + 1] } else { v };
+            let up = if ty > 0 { refined[k - stride] } else { v };
+            let down = if ty + 8 < a.h { refined[k + stride] } else { v };
             let (dx, dy) = (v.0 / 2, v.1 / 2);
             let (ex, ey) = (v.0 - dx, v.1 - dy);
             for y in ty..(ty + 8).min(a.h) {
@@ -344,10 +376,35 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
                 let after = b.index(0, y as i32 + ey);
                 for x in tx..(tx + 8).min(a.w) {
                     let p = row + x;
-                    let i = before + (x as i32 - dx).clamp(0, a.w as i32 - 1) as usize;
-                    let j = after + (x as i32 + ex).clamp(0, a.w as i32 - 1) as usize;
+                    let mut i = before + (x as i32 - dx).clamp(0, a.w as i32 - 1) as usize;
+                    let mut j = after + (x as i32 + ex).clamp(0, a.w as i32 - 1) as usize;
                     let dst = &mut out[p * 4..p * 4 + 4];
-                    let error = a.p[i].abs_diff(b.p[j]);
+                    let mut chosen = v;
+                    let mut error = a.p[i].abs_diff(b.p[j]);
+                    // Overlap predictions across a two-pixel seam. Use the
+                    // neighbor only if its aligned endpoints agree better.
+                    if error > 8 && (!pan || v != camera) {
+                        let other = match (x - tx, y - ty) {
+                            (0 | 1, _) if left != v => left,
+                            (6 | 7, _) if right != v => right,
+                            (_, 0 | 1) => up,
+                            (_, 6 | 7) => down,
+                            _ => v,
+                        };
+                        if other != v {
+                            let ox = x as i32 - other.0 / 2;
+                            let oy = y as i32 - other.1 / 2;
+                            let l = a.index(ox, oy);
+                            let r = b.index(ox + other.0, oy + other.1);
+                            let alternative = a.p[l].abs_diff(b.p[r]);
+                            if alternative.saturating_add(8) < error {
+                                chosen = other;
+                                i = l;
+                                j = r;
+                                error = alternative;
+                            }
+                        }
+                    }
                     // An unchanged pixel can belong to a thin overlay. Preserve
                     // it on disagreement, but allow a matching moving object to
                     // cross an otherwise unchanged background.
@@ -358,12 +415,16 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
                     {
                         dst.copy_from_slice(&new[p * 4..p * 4 + 4]);
                     } else if error > 32 {
-                        let valid = (0..a.w as i32).contains(&(x as i32 + ex))
-                            && (0..a.h as i32).contains(&(y as i32 + ey));
-                        if valid {
-                            dst.copy_from_slice(&new[j * 4..j * 4 + 4]);
-                        } else {
+                        // An unreliable local warp can pull a road marking
+                        // into unrelated scenery. Trust a coherent pan more,
+                        // but never extend a clamped border into a reveal.
+                        let nx = x as i32 + chosen.0 - chosen.0 / 2;
+                        let ny = y as i32 + chosen.1 - chosen.1 / 2;
+                        if !(0..a.w as i32).contains(&nx) || !(0..a.h as i32).contains(&ny) {
                             dst.copy_from_slice(&old[i * 4..i * 4 + 4]);
+                        } else {
+                            let src = if pan { j } else { p };
+                            dst.copy_from_slice(&new[src * 4..src * 4 + 4]);
                         }
                     } else {
                         for c in 0..4 {
@@ -381,6 +442,37 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_moves_faster_than_camera() {
+        let scene = |t: usize| {
+            let mut pixels = frame(4 * t);
+            for y in 36..56 {
+                for x in 0..96 {
+                    let p = (y * 96 + x) * 4;
+                    let level = (((x + 96 - 6 * t) % 32) * 7) as u8;
+                    pixels[p..p + 3].fill(level);
+                }
+            }
+            pixels
+        };
+        let mut fg = Generator {
+            size: (96, 96),
+            capture: scene(0),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        assert!(!fg.advance(t));
+        fg.capture = scene(2);
+        assert!(fg.advance(t + Duration::from_millis(60)));
+        let expected = scene(1);
+        // Check a foreground stripe across a tile boundary and a background row.
+        for y in [20, 44] {
+            let span = (y * 96 + 32) * 4..(y * 96 + 64) * 4;
+            assert_eq!(fg.middle[span.clone()], expected[span]);
+        }
+    }
+
     fn frame(shift: usize) -> Vec<u8> {
         (0..96 * 96)
             .flat_map(|i: usize| {
