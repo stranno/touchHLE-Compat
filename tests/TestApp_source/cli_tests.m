@@ -6024,6 +6024,61 @@ int test_NSKeyedArchiver_encodeIntForKey() {
   return 0;
 }
 
+@interface FinishObserver : NSObject {
+@public
+  int phase;
+  id reader;
+}
+@end
+
+@implementation FinishObserver
+- (void)unarchiverWillFinish:(id)sender {
+  phase = (sender == reader && phase == 0) ? 1 : -1;
+}
+- (void)unarchiverDidFinish:(id)sender {
+  phase = (sender == reader && phase == 1) ? 2 : -1;
+}
+@end
+
+int test_finishDecoding_and_NSCopyObject() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSMutableData *data = [NSMutableData data];
+  NSString *flag = [NSString stringWithUTF8String:"flag"];
+  NSString *speed = [NSString stringWithUTF8String:"speed"];
+  NSKeyedArchiver *writer =
+      [[NSKeyedArchiver alloc] initForWritingWithMutableData:data];
+  [writer encodeBool:1 forKey:flag];
+  [writer encodeFloat:-2.5f forKey:speed];
+  [writer finishEncoding];
+  [writer release];
+  NSKeyedUnarchiver *reader =
+      [[NSKeyedUnarchiver alloc] initForReadingWithData:data];
+  FinishObserver *observer = [FinishObserver new];
+  observer->reader = reader;
+  [reader setDelegate:observer];
+  BOOL loadedFlag = [reader decodeBoolForKey:flag];
+  float loadedSpeed = [reader decodeFloatForKey:speed];
+  [reader finishDecoding];
+  if (observer->phase != 2 || !loadedFlag || loadedSpeed != -2.5f)
+    return -1;
+
+  [observer retain];
+  FinishObserver *copy = NSCopyObject(observer, 0, NULL);
+  if (!copy || copy == observer || copy->phase != 2 || copy->reader != reader ||
+      [copy retainCount] != 1 || NSCopyObject(nil, 0, NULL) != nil)
+    return -2;
+  copy->phase = 0;
+  [copy unarchiverWillFinish:reader];
+  if (copy->phase != 1 || observer->phase != 2)
+    return -3;
+  [copy release];
+  [reader release];
+  [observer release];
+  [observer release];
+  [pool drain];
+  return 0;
+}
+
 int test_NSKeyedArchiver_NSKeyedUnarchiver() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   char buffer[100];
@@ -7100,6 +7155,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_finishDecoding_and_NSCopyObject),
     FUNC_DEF(test_NSKeyedArchiver_NSKeyedUnarchiver),
     FUNC_DEF(test_NSKeyedArchiver_NSDictionary_of_NSArray_of_NSStrings),
     FUNC_DEF(test_AutoreleasePool),

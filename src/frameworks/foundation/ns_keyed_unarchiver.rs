@@ -126,7 +126,29 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.dealloc_object(this, &mut env.mem)
 }
 
-// TODO: implement calls to delegate methods
+- (())finishDecoding {
+    // The plist was parsed at initialization and objects are decoded synchronously.
+    // Keep cached objects and byte buffers alive until dealloc. The delegate is
+    // non-retained and may change during the first callback.
+    let delegate = borrow_host_obj(env, this).delegate;
+    if delegate != nil {
+        let sel = env.objc.register_host_selector("unarchiverWillFinish:".to_string(), &mut env.mem);
+        let responds: bool = msg![env; delegate respondsToSelector:sel];
+        if responds {
+            () = msg![env; delegate unarchiverWillFinish:this];
+        }
+    }
+    let delegate = borrow_host_obj(env, this).delegate;
+    if delegate != nil {
+        let sel = env.objc.register_host_selector("unarchiverDidFinish:".to_string(), &mut env.mem);
+        let responds: bool = msg![env; delegate respondsToSelector:sel];
+        if responds {
+            () = msg![env; delegate unarchiverDidFinish:this];
+        }
+    }
+}
+
+// TODO: implement remaining delegate methods
 // weak/non-retaining
 - (())setDelegate:(id)delegate { // id<NSKeyedUnarchiverDelegate>
     let host_object = env.objc.borrow_mut::<NSKeyedUnarchiverHostObject>(this);

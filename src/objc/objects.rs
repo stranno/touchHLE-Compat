@@ -203,6 +203,35 @@ impl super::ObjC {
         )
     }
 
+    /// Bitwise copy for guest-defined objects. Never duplicate host resources
+    /// or share the source's reference count. The caller owns ivar fixups.
+    pub(crate) fn copy_guest_object(&mut self, source: id, extra: GuestUSize, mem: &mut Mem) -> id {
+        let host = self.get_host_object(source).unwrap();
+        assert!(
+            host.as_any().is::<TrivialHostObject>(),
+            "NSCopyObject cannot copy {}",
+            host.type_name()
+        );
+        let isa = Self::read_isa(source, mem);
+        let size = self.borrow::<ClassHostObject>(isa).instance_size;
+        let total = size.checked_add(extra).expect("NSCopyObject size overflow");
+        let src = source.cast().cast_const();
+        if extra != 0 {
+            assert!(mem
+                .allocation_bytes(src)
+                .is_some_and(|b| b.len() >= total as usize));
+        }
+        let copy = self.alloc_object_inner(
+            isa,
+            total,
+            Box::new(TrivialHostObject),
+            mem,
+            NonZeroU32::new(1),
+        );
+        mem.memmove(copy.cast(), src, total);
+        copy
+    }
+
     /// Allocate a static-lifetime (guest) object (for example, a class) and
     /// associate it with its host object.
     ///

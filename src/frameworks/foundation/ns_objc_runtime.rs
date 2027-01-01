@@ -41,7 +41,20 @@ fn NSClassFromString(env: &mut Environment, string: id) -> Class {
     env.objc.get_known_class(&string, &mut env.mem)
 }
 
+fn NSCopyObject(
+    env: &mut Environment,
+    source: id,
+    extra: super::NSUInteger,
+    _zone: crate::objc::NSZonePtr,
+) -> id {
+    if source == nil {
+        return nil;
+    }
+    env.objc.copy_guest_object(source, extra, &mut env.mem)
+}
+
 pub const FUNCTIONS: FunctionExports = &[
+    export_c_func!(NSCopyObject(_, _, _)),
     export_c_func!(NSStringFromSelector(_)),
     export_c_func!(NSSelectorFromString(_)),
     export_c_func!(NSClassFromString(_)),

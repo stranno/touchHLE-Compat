@@ -219,10 +219,22 @@ typedef double NSTimeInterval;
 @end
 
 @interface NSKeyedArchiver : NSCoder
+- (id)initForWritingWithMutableData:(NSMutableData *)data;
+- (void)encodeBool:(BOOL)value forKey:(NSString *)key;
+- (void)encodeFloat:(float)value forKey:(NSString *)key;
+- (void)finishEncoding;
 + (NSData *)archivedDataWithRootObject:(id)rootObject;
 @end
 
+id NSCopyObject(id object, NSUInteger extraBytes, void *zone);
+
 @interface NSKeyedUnarchiver : NSCoder
+- (id)initForReadingWithData:(NSData *)data;
+- (void)setDelegate:(id)delegate;
+- (id)decodeObjectForKey:(NSString *)key;
+- (BOOL)decodeBoolForKey:(NSString *)key;
+- (float)decodeFloatForKey:(NSString *)key;
+- (void)finishDecoding;
 + (id)unarchiveObjectWithData:(NSData *)data;
 @end
 

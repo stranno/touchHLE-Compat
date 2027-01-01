@@ -16,7 +16,9 @@ use crate::objc::{
 };
 
 struct NSDateFormatterHostObject {
-    date_format: Option<id>,
+    date_format: Option<String>,
+    date_style: u32,
+    time_style: u32,
 }
 impl HostObject for NSDateFormatterHostObject {}
 
@@ -29,13 +31,27 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(NSDateFormatterHostObject {
         date_format: None,
+        date_style: 0,
+        time_style: 0,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
 
 - (())setDateFormat:(id)format { // NSString *
-    let date_format: id = msg![env; format copy];
+    let date_format = ns_string::to_rust_string(env, format).to_string();
     env.objc.borrow_mut::<NSDateFormatterHostObject>(this).date_format = Some(date_format);
+}
+
+- (())setDateStyle:(u32)style {
+    let host = env.objc.borrow_mut::<NSDateFormatterHostObject>(this);
+    host.date_style = style;
+    host.date_format = None;
+}
+
+- (())setTimeStyle:(u32)style {
+    let host = env.objc.borrow_mut::<NSDateFormatterHostObject>(this);
+    host.time_style = style;
+    host.date_format = None;
 }
 
 - (())setTimeZone:(id)time_zone {
@@ -43,12 +59,6 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)stringFromDate:(id)date {
-    let &NSDateFormatterHostObject {
-        date_format
-    } = env.objc.borrow(this);
-    let mut format = ns_string::to_rust_string(env, date_format.unwrap()).to_string().clone();
-    log_dbg!("date_format before: {:?}", format);
-
     let ti: NSTimeInterval = msg![env; date timeIntervalSinceReferenceDate];
     let greg_date = CFAbsoluteTimeGetGregorianDate(env, ti, nil);
     let year = greg_date.year;
@@ -57,6 +67,31 @@ pub const CLASSES: ClassExports = objc_classes! {
     let hour = greg_date.hours;
     let minute = greg_date.minutes;
     let second = greg_date.seconds;
+
+    let host = env.objc.borrow::<NSDateFormatterHostObject>(this);
+    let Some(mut format) = host.date_format.clone() else {
+        // English fallback until locale-specific patterns and time zones are available.
+        let date = match host.date_style {
+            0 => String::new(),
+            1 => format!("{month}/{day}/{:02}", year.rem_euclid(100)),
+            style => {
+                let name = ["January", "February", "March", "April", "May", "June",
+                            "July", "August", "September", "October", "November", "December"][month as usize - 1];
+                let name = if style == 2 { &name[..3] } else { name };
+                format!("{name} {day}, {year}")
+            }
+        };
+        let suffix = if hour < 12 { "AM" } else { "PM" };
+        let hour = (hour + 11) % 12 + 1;
+        let time = match host.time_style {
+            0 => String::new(),
+            1 => format!("{hour}:{minute:02} {suffix}"),
+            _ => format!("{hour}:{minute:02}:{:02} {suffix}", second as i32),
+        };
+        let text = if date.is_empty() { time } else if time.is_empty() { date } else { format!("{date}, {time}") };
+        let res = ns_string::from_rust_string(env, text);
+        return autorelease(env, res);
+    };
 
     format = format.replace("yyyy", format!("{year:04}").as_str());
     format = format.replace("YYYY", format!("{year:04}").as_str());
