@@ -245,7 +245,13 @@ only appears when overriding a saved identity.
 * The Rust regression test covers incomplete saves, numeric wins, alias
   refresh and custom names. The ARM TestApp passed 123 checks using
   Clang's -Wno-error=implicit-function-declaration for existing missing
-  graphics declarations. Retest cross-platform on physical devices.
+  graphics declarations.
+* After the identity fix (65c80481), the tester played three or four
+  boards with two players on a Redmi Note 7 (Android) and a Windows PC.
+  Both players stayed in sync. Audio worked throughout and the tester
+  observed no crashes or freezes. The tester got stuck on each board,
+  so round completion and the transition to the next board remain
+  unverified.
 
 ### How the emulator connects players
 
