@@ -106,6 +106,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)name {
+    use crate::frameworks::foundation::ns_net_service_browser as lan;
+    if lan::enabled(env) {
+        return lan::player(env);
+    }
     // TODO: Hardcoded to iPhone for now
     ns_string::get_static_str(env, "iPhone")
 }

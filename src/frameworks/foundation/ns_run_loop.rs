@@ -397,6 +397,9 @@ fn run_run_loop_inner(
 
         // We want to process those only on the main run loop
         if is_main_run_loop {
+            if super::ns_net_service_browser::enabled(env) {
+                super::ns_net_service_browser::poll(env);
+            }
             let next_due = uikit::handle_events(env);
             limit_sleep_time(&mut sleep_until, next_due);
 

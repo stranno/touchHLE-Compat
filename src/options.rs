@@ -80,6 +80,8 @@ pub struct Options {
     pub fps_limit: Option<f64>,
     pub force_composition: bool,
     pub network_access: bool,
+    pub moonlight_name: Option<String>,
+    pub moonlight_lan: Option<std::net::Ipv4Addr>,
     pub popup_errors: bool,
     pub dumping_options: DumpingOptions,
     pub dumping_file: PathBuf,
@@ -136,6 +138,8 @@ impl Default for Options {
             fps_limit: Some(60.0), // Original iPhone is 60Hz and uses v-sync,
             force_composition: false,
             network_access: false,
+            moonlight_name: None,
+            moonlight_lan: None,
             popup_errors: true,
             dumping_options: Default::default(),
             dumping_file: crate::paths::user_data_base_path().join("DUMP.txt"),
@@ -383,6 +387,19 @@ impl Options {
             }
         } else if arg == "--force-composition" {
             self.force_composition = true;
+        } else if let Some(name) = arg.strip_prefix("--moonlight-name=") {
+            if name.is_empty() || name.len() > 14
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            {
+                return Err("Use 1-14 letters A-Z, digits, hyphens or underscores for the LAN name".into());
+            }
+            self.moonlight_name = Some(name.to_string());
+        } else if arg == "--moonlight-lan" {
+            self.moonlight_lan = Some(std::net::Ipv4Addr::BROADCAST);
+        } else if let Some(value) = arg.strip_prefix("--moonlight-lan=") {
+            let ip: std::net::Ipv4Addr = value.parse().map_err(|_| "Expected a private IPv4 address")?;
+            if !(ip.is_private() || ip.is_link_local() || ip.is_loopback()) { return Err("Expected a private IPv4 address".into()); }
+            self.moonlight_lan = Some(ip);
         } else if arg == "--allow-network-access" {
             self.network_access = true;
         } else if arg == "--no-error-popup" {

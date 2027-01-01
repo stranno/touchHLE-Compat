@@ -358,6 +358,19 @@ Other options:
     --allow-network-access
         Allow apps running in touchHLE to access the Internet and the local network.
 
+    --moonlight-lan
+    --moonlight-lan=192.168.1.20
+        Enable local play between matching Moonlight Mahjong 1.3 or 2.0.1
+        instances without granting general network access. The optional private
+        IPv4 address limits discovery and connections to one peer. On the joining
+        device use the host's address if Wi-Fi broadcast is unavailable.
+        Network access in Quick Options also enables automatic discovery.
+        Use a trusted LAN only. Host ports are UDP 45821 and TCP 45822.
+
+    --moonlight-name=Wing
+        Override the generated Moonlight LAN player name. Use distinct names
+        of 1-14 ASCII letters, digits, underscores or hyphens. Does not enable LAN.
+
     --ignore-gl-errors
         Ignore host OpenGL errors as queried by glGetError function.
         This only affects return value of glGetError as seen by the guest

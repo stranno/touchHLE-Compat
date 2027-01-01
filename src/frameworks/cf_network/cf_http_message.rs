@@ -84,6 +84,11 @@ fn CFReadStreamSetProperty(
     property_value: CFTypeRef,
 ) -> bool {
     if !stream.is_null() {
+        if crate::frameworks::foundation::ns_net_service_browser::enabled(env)
+            && ns_string::to_rust_string(env, property_name) == "kCFStreamPropertyShouldCloseNativeSocket"
+        {
+            return true;
+        }
         todo!(
             "CFReadStreamSetProperty({:?}, {}, {:?})",
             stream,

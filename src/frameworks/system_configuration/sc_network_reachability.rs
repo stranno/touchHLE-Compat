@@ -104,7 +104,7 @@ fn SCNetworkReachabilityGetFlags(
     target: SCNetworkReachabilityRef,
     flags: MutPtr<SCNetworkReachabilityFlags>,
 ) -> bool {
-    if !env.options.network_access {
+    if !env.options.network_access && !crate::frameworks::foundation::ns_net_service_browser::enabled(env) {
         log_dbg!(
             "Network access is disabled, SCNetworkReachabilityGetFlags({:?}, {:?}) -> false",
             target,
