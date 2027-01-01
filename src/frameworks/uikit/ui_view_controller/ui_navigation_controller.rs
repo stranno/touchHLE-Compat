@@ -7,8 +7,8 @@
 
 use crate::frameworks::foundation::{ns_array, NSUInteger};
 use crate::objc::{
-    autorelease, id, impl_HostObject_with_superclass, msg, nil, objc_classes, release, retain,
-    ClassExports, NSZonePtr, SEL,
+    autorelease, id, impl_HostObject_with_superclass, msg, msg_super, nil, objc_classes, release,
+    retain, ClassExports, NSZonePtr, SEL,
 };
 
 // TODO: navigation bar and toolbar
@@ -19,6 +19,7 @@ struct UINavigationControllerHostObject {
     superclass: super::UIViewControllerHostObject,
     /// something implementing UINavigationControllerDelegate
     delegate: id,
+    bar: id,
     /// Navigation stack of view controllers, non-retaining
     /// (we explicitly retain/release on push/pop messages)
     navigation_stack: Vec<id>,
@@ -36,6 +37,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
 
+- (())dealloc {
+    let stack = std::mem::take(
+        &mut env
+            .objc
+            .borrow_mut::<UINavigationControllerHostObject>(this)
+            .navigation_stack,
+    );
+    for controller in stack {
+        env.objc
+            .borrow_mut::<super::UIViewControllerHostObject>(controller)
+            .navigation = nil;
+        release(env, controller);
+    }
+    msg_super![env; this dealloc]
+}
 - (id)initWithRootViewController:(id)root_vc { // UIViewController *
     () = msg![env; this pushViewController:root_vc animated:false];
     this
@@ -56,6 +72,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let stack = &mut env.objc.borrow_mut::<UINavigationControllerHostObject>(this).navigation_stack;
     assert!(!stack.contains(&view_controller));
     stack.push(view_controller);
+    env.objc.borrow_mut::<super::UIViewControllerHostObject>(view_controller).navigation=this;
     retain(env, view_controller);
 
     let delegate = env.objc.borrow::<UINavigationControllerHostObject>(this).delegate;
@@ -74,6 +91,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: animations
     () = msg![env; view_controller viewWillAppear:false];
     () = msg![env; self_view addSubview:vc_view];
+    update_bar(env,this,view_controller,self_view,vc_view);
     () = msg![env; view_controller viewDidAppear:false];
     let sel: SEL = env
         .objc
@@ -142,9 +160,37 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this pushViewController:last_vc animated:animated];
 }
 
+- (())_touchHLE_back:(id)_sender {
+    let _: id = msg![env; this popViewControllerAnimated:true];
+}
+- (id)popViewControllerAnimated:(bool)animated {
+    let stack = &mut env
+        .objc
+        .borrow_mut::<UINavigationControllerHostObject>(this)
+        .navigation_stack;
+    if stack.len() < 2 {
+        return nil;
+    }
+    let old = stack.pop().unwrap();
+    let top = *stack.last().unwrap();
+    let view: id = msg![env; old view];
+    () = msg![env; old viewWillDisappear:animated];
+    () = msg![env; view removeFromSuperview];
+    () = msg![env; old viewDidDisappear:animated];
+    env.objc
+        .borrow_mut::<super::UIViewControllerHostObject>(old)
+        .navigation = nil;
+    let parent: id = msg![env; this view];
+    let view: id = msg![env; top view];
+    () = msg![env; top viewWillAppear:animated];
+    update_bar(env, this, top, parent, view);
+    () = msg![env; top viewDidAppear:animated];
+    autorelease(env, old)
+}
 - (id)navigationBar {
-    // TODO
-    nil
+    env.objc
+        .borrow::<UINavigationControllerHostObject>(this)
+        .bar
 }
 - (())setNavigationBarHidden:(bool)_hidden {
     // TODO
@@ -153,3 +199,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+fn update_bar(env: &mut crate::Environment, nav: id, owner: id, parent: id, view: id) {
+    let host = env.objc.borrow_mut::<UINavigationControllerHostObject>(nav);
+    let old = std::mem::replace(&mut host.bar, nil);
+    let back = host.navigation_stack.len() > 1;
+    if old != nil {
+        () = msg![env; old removeFromSuperview];
+    }
+    if !env
+        .objc
+        .object_has_method_named(&env.mem, view, "cellForRowAtIndexPath:")
+    {
+        return;
+    }
+    let bar = super::table::show_bar(env, nav, owner, parent, view, back);
+    env.objc
+        .borrow_mut::<UINavigationControllerHostObject>(nav)
+        .bar = bar;
+}

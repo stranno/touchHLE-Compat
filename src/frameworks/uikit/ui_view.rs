@@ -92,6 +92,7 @@ pub(super) struct UIViewHostObject {
     clears_context_before_drawing: bool,
     user_interaction_enabled: bool,
     multiple_touch_enabled: bool,
+    laying_out: bool,
 }
 impl HostObject for UIViewHostObject {}
 impl Default for UIViewHostObject {
@@ -107,6 +108,7 @@ impl Default for UIViewHostObject {
             clears_context_before_drawing: true,
             user_interaction_enabled: true,
             multiple_touch_enabled: false,
+            laying_out: false,
         }
     }
 }
@@ -546,6 +548,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     log!("TODO: ignoring setExclusiveTouch:{} for view {:?}", exclusive, this);
 }
 
+// Until deferred layout passes are supported, lay out the view immediately.
+// A layout callback can invalidate itself while resizing its children.
+- (())setNeedsLayout { ()=msg![env; this layoutIfNeeded]; }
+- (())layoutIfNeeded {
+    let host=env.objc.borrow_mut::<UIViewHostObject>(this);
+    if host.laying_out { return; }
+    host.laying_out=true;
+    ()=msg![env; this layoutSubviews];
+    env.objc.borrow_mut::<UIViewHostObject>(this).laying_out=false;
+}
+
 - (())layoutSubviews {
     // On iOS 5.1 and earlier, the default implementation of this method does
     // nothing.
@@ -737,6 +750,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())dealloc {
     let UIViewHostObject {
+        laying_out: _,
         layer,
         superview,
         subviews,

@@ -6544,6 +6544,53 @@ int test_NSNotificationCenter_addObserver_nilName_removeObserver() {
   return 0;
 }
 
+extern Class NSClassFromString(NSString *);
+@interface NSIndexPath : NSObject
++ (instancetype)indexPathForRow:(NSInteger)row inSection:(NSInteger)section;
+- (NSInteger)section;
+- (NSInteger)row;
+@end
+
+@interface UITableView : UIView
+- (void)setDataSource:(id)source;
+- (void)setRowHeight:(float)height;
+- (void)reloadData;
+- (id)cellForRowAtIndexPath:(NSIndexPath *)path;
+- (NSIndexPath *)indexPathForRowAtPoint:(CGPoint)point;
+@end
+
+@interface TestTableSource : NSObject
+@end
+@implementation TestTableSource
+- (NSInteger)numberOfSectionsInTableView:(id)table { return 2; }
+- (NSInteger)tableView:(id)table numberOfRowsInSection:(NSInteger)section {
+  return section + 1;
+}
+- (id)tableView:(id)table cellForRowAtIndexPath:(NSIndexPath *)path {
+  Class cell = NSClassFromString([NSString stringWithUTF8String:"UITableViewCell"]);
+  return [[[cell alloc] initWithFrame:CGRectMake(0, 0, 20, 20)] autorelease];
+}
+@end
+
+int test_table_rows() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  TestTableSource *source = [TestTableSource new];
+  Class tableClass = NSClassFromString([NSString stringWithUTF8String:"UITableView"]);
+  UITableView *table = [[tableClass alloc] initWithFrame:CGRectMake(0, 0, 320, 200)];
+  [table setDataSource:source];
+  [table setRowHeight:30];
+  [table reloadData];
+  [table reloadData];
+  NSIndexPath *path = [table indexPathForRowAtPoint:(CGPoint){12, 72}];
+  int ok = [[table subviews] count] == 3 && [path section] == 1 &&
+           [path row] == 1 && [table cellForRowAtIndexPath:path] != nil &&
+           [table indexPathForRowAtPoint:(CGPoint){12, 120}] == nil;
+  [table release];
+  [source release];
+  [pool drain];
+  return ok ? 0 : -1;
+}
+
 int test_legacy_foundation_collections_and_scanner() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSMutableArray *array = [[NSMutableArray alloc] initWithObjects:[NSString stringWithUTF8String:"b"], [NSString stringWithUTF8String:"a"], nil];
@@ -7014,6 +7061,7 @@ struct {
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_withObject),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_removeObserver),
+    FUNC_DEF(test_table_rows),
     FUNC_DEF(test_legacy_foundation_collections_and_scanner),
     FUNC_DEF(test_NSMutableArray_removeObjectsInArray_otherArray),
     FUNC_DEF(test_malloc_zone_basic),

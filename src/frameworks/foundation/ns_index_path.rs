@@ -5,14 +5,32 @@
  */
 //! `NSIndexPath`.
 
-use crate::objc::{objc_classes, ClassExports};
+use super::NSInteger;
+use crate::objc::{autorelease, id, objc_classes, ClassExports, HostObject};
+
+struct Position {
+    row: NSInteger,
+    section: NSInteger,
+}
+impl HostObject for Position {}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
 
 @implementation NSIndexPath: NSObject
-// TODO
++ (id)indexPathForRow:(NSInteger)row inSection:(NSInteger)section {
+    let path = env
+        .objc
+        .alloc_object(this, Box::new(Position { row, section }), &mut env.mem);
+    autorelease(env, path)
+}
+- (NSInteger)row {
+    env.objc.borrow::<Position>(this).row
+}
+- (NSInteger)section {
+    env.objc.borrow::<Position>(this).section
+}
 @end
 
 };

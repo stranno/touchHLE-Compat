@@ -22,6 +22,7 @@ use crate::objc::{
 };
 use crate::Environment;
 
+pub mod table;
 pub mod ui_navigation_controller;
 
 #[derive(Default)]
@@ -29,6 +30,13 @@ struct UIViewControllerHostObject {
     /// The root view.
     /// `UIView*`
     view: id,
+    item: id,
+    edit: id,
+    editing: bool,
+    navigation: id,
+    presented: id,
+    presenter: id,
+    previous_orientation: Option<crate::window::DeviceOrientation>,
     /// Nib name to be used at the load
     /// of the root view, may be nil.
     /// `NSString*`
@@ -77,11 +85,22 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
-    let &UIViewControllerHostObject { view, nib_name, bundle } = env.objc.borrow(this);
+    let &UIViewControllerHostObject {
+        view,
+        nib_name,
+        bundle,
+        item,
+        edit,
+        presented,
+        ..
+    } = env.objc.borrow(this);
 
     if view != nil {
         set_view_controller(env, view, nil);
     }
+    release(env, edit);
+    release(env, item);
+    release(env, presented);
     release(env, view);
     release(env, nib_name);
     release(env, bundle);
@@ -132,6 +151,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let app_frame: CGRect = msg![env; screen applicationFrame];
     let view: id = msg![env; view initWithFrame:app_frame];
     () = msg![env; this setView:view];
+    release(env, view);
 }
 
 - (())setView:(id)new_view { // UIView*
@@ -175,11 +195,117 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[(UIViewController*){:?} viewDidDisappear:{}]", this, animated);
 }
 
-- (())setTitle:(id)title { // NSString *
-    todo_objc_setter!(this, to_rust_string(env, title));
+- (())setTitle:(id)title {
+    // NSString *
+    let item: id = msg![env; this navigationItem];
+    () = msg![env; item setTitle:title];
+}
+- (id)title {
+    let item: id = msg![env; this navigationItem];
+    msg![env; item title]
+}
+- (id)navigationItem {
+    let item = env.objc.borrow::<UIViewControllerHostObject>(this).item;
+    if item != nil {
+        return item;
+    }
+    let item: id = msg_class![env; UINavigationItem new];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).item = item;
+    item
+}
+- (id)navigationController {
+    env.objc
+        .borrow::<UIViewControllerHostObject>(this)
+        .navigation
+}
+- (id)modalViewController {
+    env.objc
+        .borrow::<UIViewControllerHostObject>(this)
+        .presented
+}
+- (())presentModalViewController:(id)controller animated:(bool)animated {
+    if controller == nil
+        || env
+            .objc
+            .borrow::<UIViewControllerHostObject>(this)
+            .presented
+            != nil
+    {
+        return;
+    }
+    retain(env, controller);
+    env.objc
+        .borrow_mut::<UIViewControllerHostObject>(this)
+        .presented = controller;
+    env.objc
+        .borrow_mut::<UIViewControllerHostObject>(controller)
+        .presenter = this;
+    // Legacy table menus can be portrait-only even in a landscape game.
+    if env
+        .objc
+        .object_has_method_named(&env.mem, controller, "topViewController")
+    {
+        let top: id = msg![env; controller topViewController];
+        if top != nil && env.objc.object_has_method_named(&env.mem, top, "tableView") {
+            let orientation = env.window().current_rotation();
+            let portrait: bool = msg![env; top shouldAutorotateToInterfaceOrientation:1i32];
+            let landscape: bool = msg![env; top shouldAutorotateToInterfaceOrientation:3i32];
+            if portrait
+                && !landscape
+                && matches!(
+                    orientation,
+                    crate::window::DeviceOrientation::LandscapeLeft
+                        | crate::window::DeviceOrientation::LandscapeRight
+                )
+            {
+                env.objc
+                    .borrow_mut::<UIViewControllerHostObject>(this)
+                    .previous_orientation = Some(orientation);
+                env.on_parent_stack_in_coroutine(|window, _| {
+                    window.rotate_device(crate::window::DeviceOrientation::Portrait)
+                });
+            }
+        }
+    }
+    let parent: id = msg![env; this view];
+    let window: id = msg![env; parent window];
+    let host = if window == nil { parent } else { window };
+    let view: id = msg![env; controller view];
+    let bounds: CGRect = msg![env; host bounds];
+    () = msg![env; view setFrame:bounds];
+    () = msg![env; controller viewWillAppear:animated];
+    () = msg![env; host addSubview:view];
+    () = msg![env; controller viewDidAppear:animated];
+}
+- (id)editButtonItem {
+    let edit = env.objc.borrow::<UIViewControllerHostObject>(this).edit;
+    if edit != nil {
+        return edit;
+    }
+    let action = env
+        .objc
+        .register_host_selector("_touchHLE_toggleEditing:".to_owned(), &mut env.mem);
+    let item: id = msg_class![env; UIBarButtonItem alloc];
+    let item: id = msg![env; item initWithBarButtonSystemItem:2i32 target:this action:action];
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).edit = item;
+    item
+}
+- (())_touchHLE_toggleEditing:(id)sender {
+    let editing = !env.objc.borrow::<UIViewControllerHostObject>(this).editing;
+    () = msg![env; this setEditing:editing animated:true];
+    let title = get_static_str(env, if editing { "Done" } else { "Edit" });
+    () = msg![env; sender setTitle:title forState:0u32];
+}
+- (bool)isEditing {
+    env.objc.borrow::<UIViewControllerHostObject>(this).editing
 }
 - (())setEditing:(bool)editing {
-    todo_objc_setter!(this, editing);
+    () = msg![env; this setEditing:editing animated:false];
+}
+- (())setEditing:(bool)editing animated:(bool)_animated {
+    env.objc
+        .borrow_mut::<UIViewControllerHostObject>(this)
+        .editing = editing;
 }
 - (())setWantsFullScreenLayout:(bool)wants {
     todo_objc_setter!(this, wants);
@@ -192,7 +318,38 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dismissModalViewControllerAnimated:(bool)animated {
-    log!("TODO: [(UIViewController*){:?} dismissModalViewControllerAnimated:{}]", this, animated); // TODO
+    let vc = env.objc.borrow::<UIViewControllerHostObject>(this);
+    let modal = vc.presented;
+    if modal == nil {
+        let parent = if vc.presenter != nil {
+            vc.presenter
+        } else {
+            vc.navigation
+        };
+        if parent != nil {
+            () = msg![env; parent dismissModalViewControllerAnimated:animated];
+        }
+        return;
+    }
+    env.objc
+        .borrow_mut::<UIViewControllerHostObject>(this)
+        .presented = nil;
+    env.objc
+        .borrow_mut::<UIViewControllerHostObject>(modal)
+        .presenter = nil;
+    let view: id = msg![env; modal view];
+    () = msg![env; modal viewWillDisappear:animated];
+    () = msg![env; view removeFromSuperview];
+    () = msg![env; modal viewDidDisappear:animated];
+    if let Some(orientation) = env
+        .objc
+        .borrow_mut::<UIViewControllerHostObject>(this)
+        .previous_orientation
+        .take()
+    {
+        env.on_parent_stack_in_coroutine(|window, _| window.rotate_device(orientation));
+    }
+    crate::objc::autorelease(env, modal);
 }
 - (())dismissMoviePlayerViewControllerAnimated {
     log!("TODO: [(UIViewController*){:?} dismissMoviePlayerViewControllerAnimated]", this); // TODO

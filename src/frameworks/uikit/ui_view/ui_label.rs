@@ -30,6 +30,10 @@ pub struct UILabelHostObject {
     font: id,
     /// `UIColor*`
     text_color: id,
+    highlight_color: id,
+    highlighted: bool,
+    adjusts: bool,
+    minimum: CGFloat,
     /// Optional UIColor* and shadow offset (UIKit view coordinates).
     shadow_color: id,
     shadow_offset: CGSize,
@@ -45,8 +49,15 @@ impl Default for UILabelHostObject {
             text: nil,
             font: nil,
             text_color: nil,
+            highlight_color: nil,
+            highlighted: false,
+            adjusts: false,
+            minimum: 0.,
             shadow_color: nil,
-            shadow_offset: CGSize { width: 0.0, height: -1.0 },
+            shadow_offset: CGSize {
+                width: 0.0,
+                height: -1.0,
+            },
             text_alignment: UITextAlignmentLeft,
             line_break_mode: UILineBreakModeTailTruncation,
             number_of_lines: 1,
@@ -113,6 +124,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         text,
         font,
         text_color,
+        highlight_color,
+        highlighted: _,
+        adjusts: _,
+        minimum: _,
         shadow_color,
         shadow_offset: _,
         text_alignment: _,
@@ -121,6 +136,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     } = env.objc.borrow(this);
     release(env, text);
     release(env, font);
+    release(env, highlight_color);
     release(env, text_color);
     release(env, shadow_color);
     msg_super![env; this dealloc]
@@ -165,16 +181,38 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)adjustsFontSizeToFitWidth {
-    false // default value
+    env.objc.borrow::<UILabelHostObject>(this).adjusts
 }
 - (())setAdjustsFontSizeToFitWidth:(bool)adjusts {
-    assert!(!adjusts); // TODO
+    env.objc.borrow_mut::<UILabelHostObject>(this).adjusts = adjusts;
+    () = msg![env; this setNeedsDisplay];
 }
 
 - (())setMinimumFontSize:(CGFloat)size {
-    todo_objc_setter!(this, size);
+    env.objc.borrow_mut::<UILabelHostObject>(this).minimum = size;
+    () = msg![env; this setNeedsDisplay];
 }
 
+- (())setHighlightedTextColor:(id)value {
+    retain(env, value);
+    let old = std::mem::replace(
+        &mut env
+            .objc
+            .borrow_mut::<UILabelHostObject>(this)
+            .highlight_color,
+        value,
+    );
+    release(env, old);
+    () = msg![env; this setNeedsDisplay];
+}
+- (id)highlightedTextColor {env.objc.borrow::<UILabelHostObject>(this).highlight_color}
+- (bool)isHighlighted {
+    env.objc.borrow::<UILabelHostObject>(this).highlighted
+}
+- (())setHighlighted:(bool)value {
+    env.objc.borrow_mut::<UILabelHostObject>(this).highlighted = value;
+    () = msg![env; this setNeedsDisplay];
+}
 - (id)textColor {
     env.objc.borrow::<UILabelHostObject>(this).text_color
 }
@@ -276,6 +314,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         text,
         font,
         text_color,
+        highlight_color, highlighted, adjusts, minimum,
         shadow_color,
         shadow_offset,
         text_alignment,
@@ -283,11 +322,17 @@ pub const CLASSES: ClassExports = objc_classes! {
         number_of_lines,
     } = env.objc.borrow_mut(this);
 
+    let text_color=if highlighted && highlight_color!=nil {highlight_color}else{text_color};
     // TODO: handle line counts other than 0 and 1 properly. 0 = unlimited
     // (note the log message in setNumberOfLines:)
     let single_line = number_of_lines == 1;
 
-    let calculated_size: CGSize = if single_line {
+    let fitted = (single_line && adjusts && text != nil && font != nil)
+        .then(|| crate::frameworks::foundation::ns_string::to_rust_string(env, text));
+    let calculated_size: CGSize = if let Some(line) = &fitted {
+        crate::frameworks::uikit::ui_font::fit_line(env, font, line, bounds.size.width,
+            Some(minimum), line_break_mode, None).0
+    } else if single_line {
         msg![env; text sizeWithFont:font]
     } else {
         msg![env; text sizeWithFont:font
@@ -344,8 +389,12 @@ pub const CLASSES: ClassExports = objc_classes! {
                 x: rect.origin.x + x_offset * (bounds.size.width - calculated_size.width),
                 y: rect.origin.y
             };
-            msg![env; text drawAtPoint:point
-                              withFont:font]
+            if let Some(line) = &fitted {
+                crate::frameworks::uikit::ui_font::fit_line(env, font, line, bounds.size.width,
+                    Some(minimum), line_break_mode, Some((point, 2))).0
+            } else {
+                msg![env; text drawAtPoint:point withFont:font]
+            }
         } else {
             msg![env; text drawInRect:rect
                              withFont:font
