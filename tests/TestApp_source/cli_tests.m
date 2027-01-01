@@ -6572,6 +6572,45 @@ extern Class NSClassFromString(NSString *);
 }
 @end
 
+int test_mutable_message_buffer() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSMutableData *queue = [NSMutableData data];
+  (void)[queue mutableBytes];
+  [queue replaceBytesInRange:NSMakeRange(0, 0) withBytes:"abcdef" length:6];
+  NSData *first = [queue subdataWithRange:NSMakeRange(0, 3)];
+  [queue replaceBytesInRange:NSMakeRange(0, 3) withBytes:NULL length:0];
+  [queue replaceBytesInRange:NSMakeRange(1, 1)
+                   withBytes:[queue bytes]
+                      length:3];
+  int ok = [first length] == 3 && !memcmp([first bytes], "abc", 3) &&
+           [queue length] == 5 && !memcmp([queue bytes], "ddeff", 5);
+  [pool drain];
+  return ok ? 0 : -1;
+}
+
+int test_lan_plist_formats() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSString *text = [NSString stringWithUTF8String:"Puzzle <A & B>"];
+  NSArray *message = [NSArray arrayWithObjects:text, nil];
+  int result = 0;
+  for (NSUInteger format = 100; format <= 200; format += 100) {
+    NSString *error = nil;
+    NSUInteger actual = 0;
+    NSData *data = [NSPropertyListSerialization dataFromPropertyList:message
+                                                             format:format
+                                                   errorDescription:&error];
+    NSArray *decoded = [NSPropertyListSerialization propertyListFromData:data
+                                                       mutabilityOption:0
+                                                                 format:&actual
+                                                       errorDescription:&error];
+    if (error || actual != format ||
+        ![[decoded objectAtIndex:0] isEqualToString:text])
+      result = -1;
+  }
+  [pool drain];
+  return result;
+}
+
 int test_local_help_url() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSString *path = [NSString stringWithUTF8String:"/help.htm"];
@@ -7074,6 +7113,8 @@ struct {
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_withObject),
     FUNC_DEF(test_NSNotificationCenter_addObserver_nilName_removeObserver),
+    FUNC_DEF(test_mutable_message_buffer),
+    FUNC_DEF(test_lan_plist_formats),
     FUNC_DEF(test_local_help_url),
     FUNC_DEF(test_table_rows),
     FUNC_DEF(test_legacy_foundation_collections_and_scanner),

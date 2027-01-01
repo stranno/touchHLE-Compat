@@ -184,6 +184,9 @@ typedef double NSTimeInterval;
 @end
 
 @interface NSPropertyListSerialization : NSObject
++ (id)dataFromPropertyList:(id)plist
+                    format:(NSUInteger)format
+          errorDescription:(NSString **)error;
 + (id)propertyListFromData:(id)data
           mutabilityOption:(NSUInteger)option
                     format:(NSUInteger *)format
@@ -191,8 +194,18 @@ typedef double NSTimeInterval;
 @end
 
 @interface NSData : NSObject
+- (const void *)bytes;
+- (NSUInteger)length;
+- (NSData *)subdataWithRange:(NSRange)range;
 + (id)data;
 + (id)dataWithContentsOfURL:(NSURL *)url;
+@end
+
+@interface NSMutableData : NSData
+- (void *)mutableBytes;
+- (void)replaceBytesInRange:(NSRange)range
+                 withBytes:(const void *)bytes
+                    length:(NSUInteger)length;
 @end
 
 @interface NSCoder : NSObject

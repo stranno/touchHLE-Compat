@@ -41,13 +41,21 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)dataFromPropertyList:(id)plist
                     format:(NSPropertyListFormat)format
                 errorDescription:(MutPtr<id>)error_string { // NSString **
-    assert_eq!(format, NSPropertyListBinaryFormat_v1_0); // TODO
-    assert!(error_string.is_null()); // TODO
-
     let value = serialize_plist(env, plist);
-    log_dbg!("dataFromPropertyList value {:?}", value);
     let mut buf = Vec::new();
-    value.to_writer_binary(&mut buf).unwrap();
+    let ok = match format {
+        NSPropertyListBinaryFormat_v1_0 => value.to_writer_binary(&mut buf).is_ok(),
+        NSPropertyListXMLFormat_v1_0 => value.to_writer_xml(&mut buf).is_ok(),
+        _ => false,
+    };
+    if !ok {
+        if !error_string.is_null() {
+            let error = ns_string::from_rust_string(env, "Could not serialize property list".into());
+            env.mem.write(error_string, error);
+            autorelease(env, error);
+        }
+        return nil;
+    }
     let len: u32 = buf.len().try_into().unwrap();
     log_dbg!("dataFromPropertyList buf len {}", len);
     let ptr = env.mem.alloc(len);

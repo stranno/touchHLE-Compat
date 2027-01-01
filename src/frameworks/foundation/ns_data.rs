@@ -211,6 +211,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; new initWithBytes:(bytes.cast_mut()) length:length]
 }
 
+- (id)subdataWithRange:(NSRange)range {
+    let &NSDataHostObject { bytes, length, .. } = env.objc.borrow(this);
+    assert!(range.location <= length && range.length <= length - range.location);
+    if range.length == 0 {
+        return msg_class![env; NSData data];
+    }
+    let start = bytes.cast_const() + range.location;
+    let size = range.length;
+    msg_class![env; NSData dataWithBytes:start length:size]
+}
+
 - (ConstVoidPtr)bytes {
     env.objc.borrow::<NSDataHostObject>(this).bytes.cast_const()
 }
@@ -322,9 +333,37 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.mem.memmove(bytes + old_len, append_bytes.cast(), append_length);
 }
 
+- (())replaceBytesInRange:(NSRange)range withBytes:(ConstPtr<u8>)src length:(NSUInteger)count {
+    let &NSDataHostObject { bytes, length, free_when_done } = env.objc.borrow(this);
+    assert!(range.location <= length && range.length <= length - range.location);
+    let new_length = (length - range.length).checked_add(count).unwrap();
+    // src may alias the buffer. Copy before resizing or sliding the tail.
+    let replacement = if count == 0 { Vec::new() } else { env.mem.bytes_at(src, count).to_vec() };
+    let dst = if new_length <= length {
+        bytes
+    } else if free_when_done {
+        env.mem.realloc(bytes, new_length)
+    } else {
+        let copy = env.mem.alloc(new_length);
+        if length > 0 { env.mem.memmove(copy, bytes.cast_const(), length); }
+        env.objc.borrow_mut::<NSDataHostObject>(this).free_when_done = true;
+        copy
+    };
+    let end = range.location + range.length;
+    if end < length {
+        env.mem.memmove(dst + (range.location + count), dst.cast_const() + end, length - end);
+    }
+    if count > 0 {
+        env.mem.bytes_at_mut((dst + range.location).cast(), count).copy_from_slice(&replacement);
+    }
+    let data = env.objc.borrow_mut::<NSDataHostObject>(this);
+    data.bytes = dst;
+    data.length = new_length;
+}
+
 - (MutVoidPtr)mutableBytes {
     let host_obj = env.objc.borrow_mut::<NSDataHostObject>(this);
-    assert!(host_obj.length != 0);
+    // An empty receive buffer may have a null bytes pointer.
     host_obj.bytes
 }
 
