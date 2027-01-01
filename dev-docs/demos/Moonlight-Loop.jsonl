@@ -1,0 +1,8 @@
+{"v":1,"app":"com.midnightmartian.moonlightmahjong","version":"2.0.1","clock":"ms"}
+[4000,{"down":[[0,300,460]]}]
+[4150,{"up":[[0,300,460]]}]
+[6000,"shot"]
+[8000,{"down":[[0,40,22]]}]
+[8150,{"up":[[0,40,22]]}]
+[9500,"shot"]
+[10000,"wait"]
