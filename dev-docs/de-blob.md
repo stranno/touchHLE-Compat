@@ -118,3 +118,51 @@ block 16 with the diagnostic 1.0.3 copy produced a 405-byte
 `Documents/blobgd.rs`. A fresh process running the unmodified 1.0.8 IPA
 loaded that save and offered block 16 in both modes. It includes a test
 record and the cheats flag. Use a separate sandbox for progression tests.
+
+## Repeating sound effects during gameplay
+
+[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53060725670)
+at `aa555143`. The first smoke tests used a null audio device and missed
+this issue. A Windows player reported an indefinitely repeating effect
+while movement and rendering continued.
+
+### Why the effect could repeat
+
+The game submits several buffers to an AudioQueue. Its
+`AudioPlayer::handleOutputBuffer` decrements a positive loop count at
+end of file. When the last play is exhausted, it requests
+`AudioQueueStop(queue, false)`. The pending samples should still play.
+If asked for more audio at EOF with the counter already at zero, the
+player goes through its looping path and reads from the beginning.
+
+touchHLE used to request another refill for every processed buffer,
+even while draining. It also took a snapshot of the playback state
+before calling guest code. The second buffer could therefore restart
+the effect indefinitely. Music ran on an independent queue.
+
+AudioQueue now checks the live state before each refill, including
+multiple buffers retired in a single run-loop pass. After guest code
+returns it looks up the queue again. A draining queue plays any data
+already submitted and finishes when its pending list is empty. This
+also covers buffers still waiting to be submitted to OpenAL. The fix
+is shared by applications and requires no bundle ID or user option.
+
+### Regression check
+
+1. Start Training with sound enabled and tilt disabled. Dismiss the
+   movement prompts and touch the first yellow robot. Stop touching the
+   screen for ten seconds. Keep the game running.
+2. Check for one pickup effect over continuing music. Move again and
+   check that another pickup can play the effect once more.
+3. For an instrumented run, enable audio_queue debug logging and capture
+   the OpenAL Soft wave output. Check for an asynchronous stop followed
+   by completion without further refill requests for that playback.
+
+On Linux, normalized cross-correlation against the opening of the
+supplied `au12.wav` found 14 matches before the fix and one after it
+in ten-second windows covering the first pickup in 1.0.8. The analysis
+used 12 kHz mono, a 2,200-sample reference, a 0.80 threshold and at
+least 150 ms between peaks. A later pickup played the same sound again.
+The queue log confirmed the stop completed each time. The corrected
+1.0.3 and 1.0.4 runs also produced one match each over ten seconds.
+The Windows and Android builds still need listening checks on devices.
