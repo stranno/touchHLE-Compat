@@ -6743,6 +6743,37 @@ int test_legacy_foundation_collections_and_scanner() {
   return ok ? 0 : -1;
 }
 
+int test_NSMutableArray_removeObjectsInRange() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSObject *a = [NSObject new];
+  NSObject *b = [NSObject new];
+  NSObject *c = [NSObject new];
+  NSMutableArray *array =
+      [[NSMutableArray alloc] initWithObjects:a, b, b, c, b, nil];
+
+  // Chopper's building renderer trims a five-element list to four.
+  [array removeObjectsInRange:NSMakeRange(4, 1)];
+  int result = 0;
+  if ([array count] != 4 || [b retainCount] != 3)
+    result = -1;
+  [array removeObjectsInRange:NSMakeRange(4, 0)];
+  [array removeObjectsInRange:NSMakeRange(1, 2)];
+  if ([array count] != 2 || [array objectAtIndex:0] != a ||
+      [array objectAtIndex:1] != c || [b retainCount] != 1)
+    result = -2;
+  [array removeObjectsInRange:NSMakeRange(0, 2)];
+  [array removeObjectsInRange:NSMakeRange(0, 0)];
+  if ([array count] || [a retainCount] != 1 || [c retainCount] != 1)
+    result = -3;
+
+  [array release];
+  [a release];
+  [b release];
+  [c release];
+  [pool drain];
+  return result;
+}
+
 int test_NSMutableArray_removeObjectsInArray_otherArray() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
 
@@ -7199,6 +7230,7 @@ struct {
     FUNC_DEF(test_local_help_url),
     FUNC_DEF(test_table_rows),
     FUNC_DEF(test_legacy_foundation_collections_and_scanner),
+    FUNC_DEF(test_NSMutableArray_removeObjectsInRange),
     FUNC_DEF(test_NSMutableArray_removeObjectsInArray_otherArray),
     FUNC_DEF(test_malloc_zone_basic),
     FUNC_DEF(test_malloc_zone_struct_dispatch),

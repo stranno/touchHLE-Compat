@@ -90,3 +90,30 @@ opened the menu, exited, reopened it and started Corporate Pickup on Normal.
 Existing in-flight archives also resumed in both builds. The ARM regression
 test test_keyed_archive_nil_and_literal_null failed before the fix and passed
 afterwards, alongside the 124 existing checks.
+
+## Mission 1 crash while scrolling on Hard
+
+The Android 1.2 log from 029b830c identifies corporatePickupMedium (Hard).
+The return address 0x11654 is in -[LevelView drawBuildings:levelState:scroll:],
+immediately after the message send at 0x11650. R2 and R3 hold the two
+NSRange fields for removeObjectsInRange: (location 4, length 1). The game
+is trimming a mutable array by one entry as the visible buildings change.
+The selector was missing from Foundation. Earlier short flights on Normal
+did not exercise this path.
+
+NSMutableArray now checks the entire range before mutation and calls
+removeObjectAtIndex: in descending order. This preserves survivor order
+and lets the array implementation release each removed reference. Invalid
+ranges still use a host assertion, not a guest NSRangeException.
+
+* Reproduce on 1.0 or 1.2 with New Game > Hard. Start Corporate Pickup,
+  climb and fly right past the first buildings. Both builds reproduced
+  the missing selector on Linux with simulated tilt.
+* With the fix, both builds flew past the buildings and back toward
+  the helipad. This checks scrolling in both directions. The original
+  Android device and mission completion remain unverified.
+* The ARM test test_NSMutableArray_removeObjectsInRange reproduced the
+  missing selector before the fix. It checks the reported tail removal,
+  duplicate references, survivor order, ownership, empty and full ranges.
+  All 126 ARM checks passed after the change. The Rust suite still reports
+  the pre-existing duplicate __Block_object_dispose export (96 passed).

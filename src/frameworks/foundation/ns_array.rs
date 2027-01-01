@@ -364,6 +364,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     res
 }
 
+- (())removeObjectsInRange:(NSRange)range {
+    let count: NSUInteger = msg![env; this count];
+    let end = range.location.checked_add(range.length).expect("NSRange overflow");
+    assert!(end <= count, "removeObjectsInRange: range exceeds array bounds");
+
+    // Work backwards so removals never shift an index still to be processed.
+    // Use the primitive so subclasses control storage and object ownership.
+    for index in (range.location..end).rev() {
+        () = msg![env; this removeObjectAtIndex:index];
+    }
+}
+
 - (())addObjectsFromArray:(id)other { // NSArray*
     let enumerator: id = msg![env; other objectEnumerator];
     loop {

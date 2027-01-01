@@ -82,6 +82,7 @@ static inline NSRange NSMakeRange(NSUInteger loc, NSUInteger len) {
 @interface NSMutableArray<ObjectType> : NSArray
 - (void)addObject:(id)object;
 - (void)removeObject:(id)object;
+- (void)removeObjectsInRange:(NSRange)range;
 - (void)removeObjectsInArray:(NSArray *)otherArray;
 @end
 
