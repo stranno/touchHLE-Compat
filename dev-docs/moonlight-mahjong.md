@@ -70,7 +70,7 @@ the score changed from 0 to 10. These checks cover initial interaction only.
 
 The ARM TestApp passed 123 checks including array copying, lookup, sorting,
 scanner position, processor count and rounding. Rust tests cover both turn
-directions, a straight segment and version matching. 92 library tests passed.
+directions, a straight segment and version matching. 93 library tests passed.
 The excluded no_duplicate_functions test previously reported __Block_object_dispose,
 already exported by both src/libc/blocks.rs and src/objc.rs at 859daab3.
 
@@ -209,6 +209,43 @@ Names default to a per-session PlayerXXXX alias. Use different names on
 each device. A shared "iPhone" name originally left the client showing
 "No other players" despite receiving the board. No hardware identifiers
 are needed. The alias option alone does not grant network access.
+
+### Existing saves and one-way Scramble updates
+
+The Windows client in the recording already showed "No other players"
+when it joined. The Android host displayed two rows named iPhone. The
+client could score on the host while the host's matches stayed invisible
+on the client. A successful TCP connection and an identical initial board
+are insufficient to verify synchronization.
+
+Offline play stores the default device name in both `networkPlayerName`
+and `myPlayer.name` in Documents/savedGame.plist. Restoring this file can
+bypass UIDevice.name. The game uses names to identify peers, so two
+players can appear to be the same person. Fresh installs missed this case.
+
+With LAN enabled in 1.3 and 2.0.1, the file loader now applies the session
+alias to those two fields in memory. It replaces iPhone, an empty name or
+a generated PlayerXXXX alias (four hex digits). Other names survive unless
+overridden with --moonlight-name. The game can persist the result on its
+next save. No file deletion, fresh profile or manual plist edit is needed.
+Network messages and offline loading are unchanged.
+
+Restart both apps after updating. Check for two **different** names on
+both screens before making a move. Each device lists itself first. If
+both players use the same custom alias, configure different names.
+The log line "LAN applied player alias to saved Moonlight identity"
+only appears when overriding a saved identity.
+
+* Before the fix, two Linux instances using copies of the same offline
+  2.0.1 save reproduced the duplicate rows and the missing host move.
+* After the fix, the same save with one automatic name and one explicit
+  name supported a match in each direction and a guest-requested reset
+  to zero on both boards. Two copies of a 1.3 offline save with automatic
+  aliases reached 1/1 with identical rendered board regions.
+* The Rust regression test covers incomplete saves, numeric wins, alias
+  refresh and custom names. The ARM TestApp passed 123 checks using
+  Clang's -Wno-error=implicit-function-declaration for existing missing
+  graphics declarations. Retest cross-platform on physical devices.
 
 ### How the emulator connects players
 
