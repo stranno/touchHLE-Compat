@@ -1,11 +1,11 @@
-name: touchHLE iOS 2 compatibility build
+name: touchHLE experimental frame generation
 
 # A pushed diagnostic commit builds both targets once unless its commit message
 # contains [android-only] or [windows-only]. Manual retries can select one target.
 # No tag/create/PR builds on this testing branch.
 on:
   push:
-    branches: [ios2-compat]
+    branches: [experimental-frame-generation]
   workflow_dispatch:
     inputs:
       platform:
@@ -77,7 +77,7 @@ jobs:
         run: cd dev-scripts && ./make-windows-bundle.sh ../target/release/touchHLE.exe && mv touchHLE_windows_bundle/ ..
       - uses: actions/upload-artifact@v4
         with:
-          name: touchHLE-Compat-Windows-x64
+          name: touchHLE-FG-Windows-x64
           path: touchHLE_windows_bundle/
           if-no-files-found: error
 
@@ -254,7 +254,7 @@ jobs:
           echo "APK signature matches the persistent diagnostic key."
       - uses: actions/upload-artifact@v4
         with:
-          name: touchHLE-Compat-Android-arm64
+          name: touchHLE-FG-Android-arm64
           path: touchHLE-Compat-Android-arm64.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -274,9 +274,8 @@ jobs:
   notify:
     name: Telegram build notification
     needs: [windows, android]
-    # Notify once after all selected targets finish, including failed builds.
-    # Superseded/cancelled workflow runs should not spam the channel.
-    if: ${{ always() && !cancelled() }}
+    # Keep experimental builds out of the compatibility notification channel.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}

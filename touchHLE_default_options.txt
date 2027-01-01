@@ -271,3 +271,7 @@ com.gameloft.BubbleBash: --isolated-fullscreen
 
 # Platinum Sudoku: isolate Android drawing and orient the portrait intro.
 com.gameloft.PlatinumSudoku: --isolated-fullscreen --movie-rotation=90 --movie-rotation-file=Splash.mp4
+
+# Experimental branch only. Override with --frame-generation=off for A/B tests.
+com.universomo.blob: --frame-generation=2 --print-fps
+com.namconetworks.PPRemix: --frame-generation=2 --print-fps
