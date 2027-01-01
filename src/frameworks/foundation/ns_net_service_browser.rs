@@ -531,9 +531,49 @@ fn pump(env: &mut Environment) {
     }
 }
 
+// Scramble clients wait for a reset notification without resetting locally.
+// Both hosts exclude the requester from that broadcast. Match the precise
+// guest method and Thumb return site, leaving Puzzle and moves untouched.
+#[inline]
+pub(crate) fn check_reset_broadcast(env: &mut Environment, entry: u32, selector: crate::objc::SEL) {
+    if !matches!(entry, 0x18b50 | 0x17350) {
+        return;
+    }
+    if !state(env).busy || state(env).publisher == nil || !enabled(env) {
+        return;
+    }
+    let lr = env.cpu.regs()[14];
+    if is_scramble_reset(env.bundle.bundle_version(), entry, lr)
+        && selector.as_str(&env.mem) == "broadcastMessageToRemoteClients:excludingClientName:"
+    {
+        // r3 is the second explicit argument to the Objective-C method.
+        // Passing nil lets the game's own broadcaster include every client.
+        env.cpu.regs_mut()[3] = 0;
+        log!("LAN Scramble reset includes the requesting player");
+    }
+}
+
+fn is_scramble_reset(version: &str, entry: u32, lr: u32) -> bool {
+    matches!(
+        (version, entry, lr),
+        ("1.3", 0x18b50, 0x1a8dd) | ("2.0.1", 0x17350, 0x15e31)
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::matching_name;
+    use super::{is_scramble_reset, matching_name};
+
+    #[test]
+    fn only_scramble_resets_include_the_requester() {
+        assert!(is_scramble_reset("1.3", 0x18b50, 0x1a8dd));
+        assert!(is_scramble_reset("2.0.1", 0x17350, 0x15e31));
+        // The Puzzle branch also broadcasts but deliberately excludes its sender.
+        assert!(!is_scramble_reset("2.0.1", 0x17350, 0x15ecf));
+        assert!(!is_scramble_reset("1.3", 0x18b50, 0x1a973));
+        assert!(!is_scramble_reset("1.3", 0x17350, 0x15e31));
+        assert!(!is_scramble_reset("2.0.1", 0x18b50, 0x15e31));
+    }
     use crate::options::Options;
 
     #[test]

@@ -217,7 +217,12 @@ Type mismatch when sending message {} to {:?}!
         }
         // We can't create a new stack frame, because that would
         // interfere with pass-through of stack arguments.
-        DispatchTarget::Guest(guest_imp) => guest_imp.call_without_pushing_stack_frame(env),
+        DispatchTarget::Guest(guest_imp) => {
+            crate::frameworks::foundation::ns_net_service_browser::check_reset_broadcast(
+                env, guest_imp.addr_without_thumb_bit(), selector,
+            );
+            guest_imp.call_without_pushing_stack_frame(env)
+        }
     }
 }
 
