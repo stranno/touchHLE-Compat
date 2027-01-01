@@ -1,7 +1,7 @@
 # Experimental 2x frame generation
 
-[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53068760129)
-at `34d76268`. This branch is separate from `ios2-compat`. No ROM or IPA
+[Windows x64 and Android ARM64 test build](https://github.com/stranno/touchHLE-Compat/actions/runs/53071729833)
+at `19de0cab`. This branch is separate from `ios2-compat`. No ROM or IPA
 changes are needed. Use a separate Windows directory. Android installs as
 **touchHLE FG Experimental** (`org.touchhle.android.experimentalfg`) with
 its own files, settings and saves. Import the IPA there separately.
@@ -65,7 +65,7 @@ tears within sprites or ghosting. A game with little time left for
 composition can lose performance. Native movie surfaces are outside this
 path. Disable the option if controls feel worse or the source rate drops.
 
-## Local checks
+## Original prototype checks (34d76268)
 
 Linux x86-64, Mesa llvmpipe, Xvfb, GLES1-on-GL2, native 320 by 480
 internal resolution, optimized Rust emulator crate. Sample a region of
@@ -96,3 +96,61 @@ The ARM CLI suite passed 118/118. The Rust suite passed 78 tests with
 the known duplicate export check filtered out. Four motion tests cover
 panning, odd dimensions, periodic textures, repeated images, fast input,
 long gaps and scene cuts.
+
+## Motion refinement (19de0cab)
+
+A single 16×16 tile can straddle a scrolling road and a fixed button.
+Keep the coarse search, then let each 8×8 quadrant choose between the
+parent displacement, zero, camera motion and the two adjacent tile
+vectors on its sides. Stop early for a good match. Averaging the vectors
+would move both surfaces at an intermediate speed.
+
+Preserve a pixel with identical RGBA in the two sources if the aligned
+samples disagree in luminance or the pixel lies on a horizontal brightness
+transition. This protects narrow stationary details. On a flat background,
+an object can still cross between the two source positions. A translucent
+control over moving scenery may change color every frame and evade this
+check. The algorithm has no depth or object IDs. It can still split a
+sprite or mistake a repeating pattern for a stationary edge.
+
+The motion grid uses 4,800 bytes at 320×480. Skip unchanged stationary
+row segments and avoid clamping each sample of an interior patch.
+Scheduling, input handling, resolution limits and profiles are unchanged.
+
+### Reconstruction check
+
+Capture consecutive distinct 320×480 frames with FG off. For each
+overlapping triple, synthesize the middle image from its two neighbors
+and compare it with the withheld frame. This doubles the typical motion
+distance and assumes roughly uniform timing. The samples cover Training
+in de Blob 1.0.8 (30 frames) and qualifying in Pole Position Remix 1.0.0
+(150 frames). Game images are excluded from the repository.
+
+| Game | Predictions | Mean absolute RGB error (0–255) | Large errors | Static errors |
+| --- | ---: | ---: | ---: | ---: |
+| de Blob | 28 | 8.060 → 7.843 | 287,351 → 276,744 | 36,436 → 10,768 |
+| Pole Position | 148 | 3.624 → 3.439 | 737,598 → 685,734 | 33,644 → 215 |
+
+Values run from the original prototype to the refined build. Counts
+accumulate pixel occurrences over all predictions. Large errors exceed
+32 levels of mean absolute RGB difference. Static errors exceed 8 levels
+at positions with identical RGB in all three real images. These positions
+include scenery. Neither count measures perceived artifacts directly.
+
+Time both luminance conversions and interpolation on **adjacent** pairs
+with optimized Rust on Linux. Take the median of five run medians,
+alternating builds on the same host. de Blob rose from 1.832 to 2.365 ms
+per pair and Pole Position fell from 1.928 to 1.717 ms. The latter can
+benefit from unchanged spans. These measurements exclude GPU transfers,
+display and guest execution. Compare device logs separately.
+
+Repeating the six-second Linux sampling check above yielded 174 changes
+in de Blob (30.2 ms median interval) and 314 in Pole Position (17.5 ms).
+Both counts are lower than the first FG run, despite similar median
+intervals. These are individual runs under variable load. Check frame
+pacing on Windows and Android before drawing conclusions about throughput.
+
+The ARM CLI suite passed 118/118. The Rust suite passed 79 tests with
+the same duplicate export check filtered out. A new regression test
+requires both a fixed one-pixel marker and the correct camera displacement
+beside it. Physical device validation of this revision is pending.
