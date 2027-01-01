@@ -34,6 +34,7 @@ pub(super) struct State {
     retired_gpu_textures: Vec<GLuint>,
     recomposite_next: Option<Instant>,
     composing: bool,
+    generator: super::frame_generation::Generator,
     fps_counter: Option<FpsCounter>,
     misc_gl_objects: Option<MiscGlObjects>,
 }
@@ -399,8 +400,23 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     // Present our rendered frame (bound to TEXTURE_2D). This copies it to the
     // default framebuffer (0) so we need to unbind our internal framebuffer.
     unsafe {
+        // The FBO is cleared on every pass. Only the presentation texture
+        // changes, never an app-owned surface or the next motion reference.
+        let replacement = if env.options.frame_generation {
+            env.framework_state.core_animation.composition.generator.process(
+                gles.as_mut(), fb_width, fb_height, env.options.print_fps,
+            )
+        } else {
+            None
+        };
         gles.BindTexture(gles11::TEXTURE_2D, texture);
         gles.BindFramebufferOES(gles11::FRAMEBUFFER_OES, 0);
+        if let Some(pixels) = replacement {
+            gles.TexSubImage2D(
+                gles11::TEXTURE_2D, 0, 0, 0, fb_width as _, fb_height as _,
+                gles11::RGBA, gles11::UNSIGNED_BYTE, pixels.as_ptr().cast(),
+            );
+        }
         present_frame(
             gles.as_mut(),
             present_frame_args.0,

@@ -1,0 +1,362 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+//! Experimental midpoint presentation on existing compositor refreshes.
+//! The guest keeps its own clock. Never wait here for a future frame.
+
+use crate::gles::{gles11_raw as gl, GLES};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Generator {
+    size: (u32, u32),
+    capture: Vec<u8>,
+    previous: Vec<u8>,
+    middle: Vec<u8>,
+    old_luma: Vec<u8>,
+    new_luma: Vec<u8>,
+    last_change: Option<Instant>,
+    until: Option<Instant>,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Stats {
+    start: Option<Instant>,
+    changes: u32,
+    generated: u32,
+    cost: Duration,
+    samples: u32,
+}
+
+impl Generator {
+    /// The caller binds the compositor's RGBA framebuffer in the internal context.
+    pub(super) unsafe fn process(
+        &mut self,
+        gl: &mut dyn GLES,
+        width: u32,
+        height: u32,
+        report: bool,
+    ) -> Option<&[u8]> {
+        // Bound readback and motion search cost, especially with scale hacks.
+        if !(64..=1024).contains(&width)
+            || !(64..=1024).contains(&height)
+            || width * height > 512 * 512
+        {
+            log_once!(
+                "Frame generation bypassed for unsupported dimensions. Try native resolution."
+            );
+            return None;
+        }
+        let now = Instant::now();
+        if self.size != (width, height) {
+            *self = Self {
+                size: (width, height),
+                capture: vec![0; (width * height * 4) as usize],
+                ..Self::default()
+            };
+            log!(
+                "Experimental frame generation x2: {}x{} compositor",
+                width,
+                height
+            );
+        }
+        // Internal context only. Each RGBA row is a multiple of four.
+        gl.PixelStorei(gl::PACK_ALIGNMENT, 4);
+        gl.ReadPixels(
+            0,
+            0,
+            width as _,
+            height as _,
+            gl::RGBA,
+            gl::UNSIGNED_BYTE,
+            self.capture.as_mut_ptr().cast(),
+        );
+        if gl.GetError() != gl::NO_ERROR {
+            self.last_change = None;
+            self.until = None;
+            log_once!("Frame generation capture failed");
+            return None;
+        }
+        let show = self.advance(now);
+        if report {
+            let stats = &mut self.stats;
+            stats.cost += now.elapsed();
+            stats.samples += 1;
+            let seconds = now
+                .duration_since(*stats.start.get_or_insert(now))
+                .as_secs_f32();
+            if seconds >= 3.0 {
+                echo!(
+                    "touchHLE FG: {:.1} source changes/s, {:.1} midpoints/s, {:.2} ms/pass (readback + CPU)",
+                    stats.changes as f32 / seconds,
+                    stats.generated as f32 / seconds,
+                    stats.cost.as_secs_f32() * 1000.0 / stats.samples as f32
+                );
+                *stats = Stats::default();
+            }
+        }
+        show.then_some(&self.middle)
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        if self.capture == self.previous {
+            if self.until.is_some_and(|due| now < due) {
+                return true;
+            }
+            self.until = None;
+            return false;
+        }
+        self.stats.changes += 1;
+        let elapsed = self.last_change.replace(now).map(|t| now.duration_since(t));
+        // A new source always wins over a pending midpoint. At 60 Hz
+        // there is no spare refresh for content already arriving at 60 fps.
+        let busy = self.until.take().is_some();
+        if let Some(dt) = elapsed.filter(|dt| {
+            !busy && (Duration::from_millis(25)..=Duration::from_millis(110)).contains(dt)
+        }) {
+            luma(&self.previous, &mut self.old_luma);
+            luma(&self.capture, &mut self.new_luma);
+            let (w, h) = self.size;
+            let a = Plane {
+                p: &self.old_luma,
+                w: w as usize,
+                h: h as usize,
+            };
+            let b = Plane {
+                p: &self.new_luma,
+                ..a
+            };
+            self.middle.resize(self.capture.len(), 0);
+            if interpolate(a, b, &self.previous, &self.capture, &mut self.middle)
+                && self.middle != self.previous
+                && self.middle != self.capture
+            {
+                self.stats.generated += 1;
+                // Round to the nearest 60 Hz refresh, allowing for jitter.
+                self.until = Some(now + dt / 2 - Duration::from_millis(8));
+            }
+        }
+        std::mem::swap(&mut self.previous, &mut self.capture);
+        self.capture.resize(self.previous.len(), 0);
+        self.until.is_some()
+    }
+}
+
+fn luma(rgba: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.extend(
+        rgba.chunks_exact(4)
+            .map(|p| ((p[0] as u16 * 77 + p[1] as u16 * 150 + p[2] as u16 * 29) >> 8) as u8),
+    );
+}
+
+#[derive(Clone, Copy)]
+struct Plane<'a> {
+    p: &'a [u8],
+    w: usize,
+    h: usize,
+}
+type Motion = (i32, i32);
+
+impl Plane<'_> {
+    fn index(self, x: i32, y: i32) -> usize {
+        y.clamp(0, self.h as i32 - 1) as usize * self.w + x.clamp(0, self.w as i32 - 1) as usize
+    }
+    // Split a full displacement around the midpoint. Symmetric
+    // matching avoids forward scattering holes in the output.
+    fn cost(self, b: Self, x: i32, y: i32, v: Motion, step: i32) -> u32 {
+        let mut sum = 0;
+        for j in -2..=2 {
+            for i in -2..=2 {
+                let (x, y) = (x + i * step, y + j * step);
+                sum += self.p[self.index(x - v.0 / 2, y - v.1 / 2)]
+                    .abs_diff(b.p[self.index(x + (v.0 - v.0 / 2), y + (v.1 - v.1 / 2))])
+                    as u32;
+            }
+        }
+        sum
+    }
+}
+
+fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bool {
+    // Estimate a common scroll vector first. Use sparse interior samples
+    // so fixed HUD elements at the screen edges have less influence.
+    let global_cost = |(dx, dy): Motion| {
+        let mut sum = 0u32;
+        for y in (18..a.h - 18).step_by(13) {
+            for x in (18..a.w - 18).step_by(13) {
+                let p = (y * a.w + x) as i32;
+                let d = (dy / 2) * a.w as i32 + dx / 2;
+                let other = dy * a.w as i32 + dx - d;
+                sum += a.p[(p - d) as usize].abs_diff(b.p[(p + other) as usize]) as u32;
+            }
+        }
+        sum
+    };
+    let mut camera = (0, 0);
+    let stationary = global_cost(camera);
+    let mut best = stationary;
+    for dy in (-32..=32).step_by(4) {
+        for dx in (-32..=32).step_by(4) {
+            let cost = global_cost((dx, dy));
+            if cost < best {
+                best = cost;
+                camera = (dx, dy);
+            }
+        }
+    }
+    let base = camera;
+    for dy in base.1 - 3..=base.1 + 3 {
+        for dx in base.0 - 3..=base.0 + 3 {
+            let cost = global_cost((dx, dy));
+            if cost < best {
+                best = cost;
+                camera = (dx, dy);
+            }
+        }
+    }
+    let samples = (a.w - 36).div_ceil(13) * (a.h - 36).div_ceil(13);
+    // Large residuals after alignment suggest a cut.
+    if best > samples as u32 * 36 {
+        return false;
+    }
+
+    // Bias ambiguous tiles towards the common scroll. A stationary
+    // foreground still wins when its residual is substantially lower.
+    let pan = best * 3 < stationary * 2;
+    for ty in (0..a.h).step_by(16) {
+        for tx in (0..a.w).step_by(16) {
+            let (x, y) = (tx as i32 + 8, ty as i32 + 8);
+            let mut v = (0, 0);
+            let mut score = a.cost(b, x, y, v, 3);
+            // Prefer a stationary tile or the common motion unless a
+            // local candidate improves the match by a useful margin.
+            let shared = a.cost(b, x, y, camera, 3);
+            if (pan && shared <= score + 5) || shared + 25 < score {
+                score = shared;
+                v = camera;
+            }
+            if score > 100 && !pan {
+                for step in [8, 4, 2, 1] {
+                    let center = v;
+                    for j in -1..=1 {
+                        for i in -1..=1 {
+                            let test = (center.0 + i * step, center.1 + j * step);
+                            let error = a.cost(b, x, y, test, 3);
+                            if error + 40 < score {
+                                score = error;
+                                v = test;
+                            }
+                        }
+                    }
+                }
+            }
+            if !pan && score > 25 * 24 {
+                v = (0, 0);
+            }
+            let (dx, dy) = (v.0 / 2, v.1 / 2);
+            for y in ty..(ty + 16).min(a.h) {
+                for x in tx..(tx + 16).min(a.w) {
+                    let p = y * a.w + x;
+                    let dst = &mut out[p * 4..p * 4 + 4];
+                    let (x, y) = (x as i32, y as i32);
+                    let i = a.index(x - dx, y - dy);
+                    let j = b.index(x + v.0 - dx, y + v.1 - dy);
+                    if a.p[i].abs_diff(b.p[j]) > 32 {
+                        // Prefer the in-bounds endpoint in newly revealed areas.
+                        let valid = (0..a.w as i32).contains(&(x + v.0 - dx))
+                            && (0..a.h as i32).contains(&(y + v.1 - dy));
+                        if valid {
+                            dst.copy_from_slice(&new[j * 4..j * 4 + 4]);
+                        } else {
+                            dst.copy_from_slice(&old[i * 4..i * 4 + 4]);
+                        }
+                    } else {
+                        for c in 0..4 {
+                            dst[c] =
+                                ((old[i * 4 + c] as u16 + new[j * 4 + c] as u16 + 1) >> 1) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn frame(shift: usize) -> Vec<u8> {
+        (0..96 * 96)
+            .flat_map(|i: usize| {
+                let x = (i % 96 + 96 - shift) % 96;
+                let v = ((x * 43 + (i / 96) * 19 + x * x * 7) % 256) as u8;
+                [v, v, v, 255]
+            })
+            .collect()
+    }
+    #[test]
+    fn pan_midpoint_then_original_without_feedback() {
+        let mut fg = Generator {
+            size: (96, 96),
+            capture: frame(0),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        assert!(!fg.advance(t));
+        fg.capture = frame(8);
+        assert!(fg.advance(t + Duration::from_millis(60)));
+        let expected = frame(4);
+        for y in 16..80 {
+            let r = (y * 96 + 16) * 4..(y * 96 + 80) * 4;
+            assert_eq!(fg.middle[r.clone()], expected[r]);
+        }
+        assert_eq!(fg.previous, frame(8));
+        fg.capture = frame(8);
+        assert!(fg.advance(t + Duration::from_millis(77)));
+        assert!(!fg.advance(t + Duration::from_millis(93)));
+        assert_eq!(fg.stats.generated, 1);
+    }
+    #[test]
+    fn odd_pan_and_incomplete_edge_tiles() {
+        let (w, h) = (95, 81);
+        let mut fg = Generator {
+            size: (w, h),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        for shift in [0, 15] {
+            fg.capture = (0..w * h)
+                .flat_map(|i| {
+                    let x = (i % w + w - shift) % w;
+                    let v = (((x / 8) * 25 + (i / w) * 7) % 256) as u8;
+                    [v, v, v, 255]
+                })
+                .collect();
+            fg.advance(t + Duration::from_millis(shift as u64 * 4));
+        }
+        assert_eq!(fg.stats.generated, 1);
+        assert_eq!(fg.middle.len(), (w * h * 4) as usize);
+        assert!(fg.middle.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn skip_duplicates_fast_sources_gaps_and_cuts() {
+        let mut fg = Generator {
+            size: (96, 96),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        for (ms, shift) in [(0, 0), (16, 8), (32, 16), (50, 16), (350, 8)] {
+            fg.capture = frame(shift);
+            assert!(!fg.advance(t + Duration::from_millis(ms)));
+        }
+        fg.capture = vec![255; 96 * 96 * 4];
+        assert!(!fg.advance(t + Duration::from_millis(410)));
+        assert_eq!(fg.stats.generated, 0);
+    }
+}

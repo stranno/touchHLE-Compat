@@ -55,6 +55,7 @@ pub struct Options {
     pub preferred_languages: Option<Vec<String>>,
     pub headless: bool,
     pub print_fps: bool,
+    pub frame_generation: bool,
     pub compat_trace: bool,
     pub compat_trace_detailed: bool,
     pub legacy_ui_layout: bool,
@@ -109,6 +110,7 @@ impl Default for Options {
             preferred_languages: None,
             headless: false,
             print_fps: false,
+            frame_generation: false,
             compat_trace: false,
             compat_trace_detailed: true,
             legacy_ui_layout: false,
@@ -355,6 +357,10 @@ impl Options {
                 "270" => 270,
                 _ => return Err("--movie-rotation= must be 0, 90, 180 or 270".to_string()),
             };
+        } else if arg == "--frame-generation=2" {
+            self.frame_generation = true;
+        } else if arg == "--frame-generation=off" {
+            self.frame_generation = false;
         } else if arg == "--print-fps" {
             self.print_fps = true;
         } else if let Some(value) = arg.strip_prefix("--fps-limit=") {

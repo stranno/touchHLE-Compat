@@ -17,6 +17,7 @@ pub mod ca_transaction;
 
 mod animation;
 mod composition;
+mod frame_generation;
 
 pub use composition::recomposite_if_necessary;
 pub(crate) use composition::present_shared_renderbuffer;

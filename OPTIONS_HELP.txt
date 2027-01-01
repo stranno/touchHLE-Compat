@@ -318,6 +318,13 @@ Other options:
         on title-menu button actions. Respects the app's MuteSFX preference.
         Disabled by default; no effect on other apps.
 
+    --frame-generation=2
+    --frame-generation=off
+        Experimental motion-compensated midpoint frames (default off).
+        Uses the compositor and CPU readback. Try 1x internal resolution
+        with a 15-30 fps game. Can introduce artifacts and input delay.
+        Add --print-fps to log source changes and generated midpoints.
+
     --print-fps
         Logs the current framerate (FPS) to the console once per second.
 
