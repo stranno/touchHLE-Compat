@@ -184,10 +184,10 @@ impl Plane<'_> {
 fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bool {
     // Estimate a common scroll vector first. Use sparse interior samples
     // so fixed HUD elements at the screen edges have less influence.
-    let global_cost = |(dx, dy): Motion| {
+    let global_cost = |(dx, dy): Motion, stride: usize| {
         let mut sum = 0u32;
-        for y in (18..a.h - 18).step_by(13) {
-            for x in (18..a.w - 18).step_by(13) {
+        for y in (18..a.h - 18).step_by(stride) {
+            for x in (18..a.w - 18).step_by(stride) {
                 let p = (y * a.w + x) as i32;
                 let d = (dy / 2) * a.w as i32 + dx / 2;
                 let other = dy * a.w as i32 + dx - d;
@@ -196,29 +196,41 @@ fn interpolate(a: Plane, b: Plane, old: &[u8], new: &[u8], out: &mut [u8]) -> bo
         }
         sum
     };
-    let mut camera = (0, 0);
-    let stationary = global_cost(camera);
-    let mut best = stationary;
+    // A repeating background can give the wrong direction a good coarse
+    // score. Refine several candidates, then compare them on a denser grid
+    // that also samples foreground objects between the repeated patterns.
+    let mut shortlist = [(u32::MAX, (0, 0)); 5];
     for dy in (-32..=32).step_by(4) {
         for dx in (-32..=32).step_by(4) {
-            let cost = global_cost((dx, dy));
-            if cost < best {
-                best = cost;
-                camera = (dx, dy);
+            let cost = global_cost((dx, dy), 17);
+            if cost < shortlist[4].0 {
+                shortlist[4] = (cost, (dx, dy));
+                shortlist.sort_unstable_by_key(|entry| entry.0);
             }
         }
     }
-    let base = camera;
-    for dy in base.1 - 3..=base.1 + 3 {
-        for dx in base.0 - 3..=base.0 + 3 {
-            let cost = global_cost((dx, dy));
-            if cost < best {
-                best = cost;
-                camera = (dx, dy);
+    let mut camera = (0, 0);
+    let stationary = global_cost(camera, 6);
+    let mut best = stationary;
+    for (_, base) in shortlist {
+        let mut candidate = base;
+        let mut error = u32::MAX;
+        for dy in base.1 - 2..=base.1 + 2 {
+            for dx in base.0 - 2..=base.0 + 2 {
+                let score = global_cost((dx, dy), 13);
+                if score < error {
+                    error = score;
+                    candidate = (dx, dy);
+                }
             }
         }
+        let cost = global_cost(candidate, 6);
+        if cost < best {
+            best = cost;
+            camera = candidate;
+        }
     }
-    let samples = (a.w - 36).div_ceil(13) * (a.h - 36).div_ceil(13);
+    let samples = (a.w - 36).div_ceil(6) * (a.h - 36).div_ceil(6);
     // Large residuals after alignment suggest a cut.
     if best > samples as u32 * 36 {
         return false;
@@ -344,6 +356,36 @@ mod tests {
         assert!(fg.middle.chunks_exact(4).all(|p| p[3] == 255));
     }
 
+    #[test]
+    fn periodic_scroll_preserves_foreground_direction() {
+        // A 32-pixel period makes -15 indistinguishable from +17 unless
+        // the search also sees the non-repeating foreground.
+        let mut fg = Generator {
+            size: (320, 480),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        for shift in [0, 15] {
+            fg.capture = (0..320 * 480)
+                .flat_map(|i| {
+                    let x = (i % 320 + shift) % 320;
+                    let y = i / 320;
+                    let v = if (110..150).contains(&y) && (180..210).contains(&x) {
+                        255
+                    } else if !(100..380).contains(&y) && x % 32 < 16 {
+                        64
+                    } else {
+                        0
+                    };
+                    [v, v, v, 255]
+                })
+                .collect();
+            fg.advance(t + Duration::from_millis(shift as u64 * 4));
+        }
+        assert_eq!(fg.stats.generated, 1);
+        assert_eq!(fg.middle[(130 * 320 + 175) * 4], 255);
+        assert_eq!(fg.middle[(130 * 320 + 214) * 4], 0);
+    }
     #[test]
     fn skip_duplicates_fast_sources_gaps_and_cuts() {
         let mut fg = Generator {
