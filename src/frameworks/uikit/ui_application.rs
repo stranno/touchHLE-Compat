@@ -376,8 +376,16 @@ pub(super) fn UIApplicationMain(
     // Call layoutSubviews on all views in the view hierarchy.
     // See https://medium.com/geekculture/uiview-lifecycle-part-5-faa2d44511c9
     let views = env.framework_state.uikit.ui_view.views.clone();
-    for view in views {
+    // A toolbar can replace its buttons while laying out. Keep the snapshot
+    // alive until the pass ends so later entries cannot become dangling ids.
+    for &view in &views {
+        retain(env, view);
+    }
+    for &view in &views {
         () = msg![env; view layoutSubviews];
+    }
+    for view in views {
+        release(env, view);
     }
 
     // Send applicationDidBecomeActive now that the application is ready to

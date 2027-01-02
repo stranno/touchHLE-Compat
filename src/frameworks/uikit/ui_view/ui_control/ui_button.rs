@@ -47,6 +47,7 @@ pub struct UIButtonHostObject {
     /// `UILabel*`
     title_label: id,
     /// `UIImageView*`
+    reverse_shadow: bool,
     image_view: id,
     /// `UIImageView*`
     background_image_view: id,
@@ -68,6 +69,7 @@ impl Default for UIButtonHostObject {
             superclass: Default::default(),
             type_: UIButtonTypeCustom,
             title_label: nil,
+            reverse_shadow: false,
             image_view: nil,
             background_image_view: nil,
             titles_for_states: HashMap::new(),
@@ -101,6 +103,9 @@ fn layout_button_content(env: &mut Environment, button: id) {
     set_content_frame(env, background, bounds);
 
     let image: id = msg![env; button currentImage];
+    let align: i32 = msg![env; button contentHorizontalAlignment];
+    let text_align = match align { 1 => 0i32, 2 => 2, _ => 1 };
+    () = msg![env; label setTextAlignment:text_align];
     if image == nil {
         set_content_frame(env, image_view, CGRect::default());
         set_content_frame(env, label, bounds);
@@ -131,7 +136,8 @@ fn layout_button_content(env: &mut Environment, button: id) {
         let text_size: CGSize = msg![env; title sizeWithFont:font];
         text_size.width.max(0.0).min((available_width - image_size.width).max(0.0))
     };
-    let left = bounds.origin.x + (available_width - image_size.width - title_width) / 2.0;
+    let gap = available_width - image_size.width - title_width;
+    let left = bounds.origin.x + match align { 1 => 0., 2 => gap, _ => gap / 2. };
     set_content_frame(env, image_view, CGRect {
         origin: CGPoint {
             x: left,
@@ -337,6 +343,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let UIButtonHostObject {
         superclass: _,
         type_: _,
+        reverse_shadow: _,
         title_label,
         image_view,
         background_image_view,
@@ -518,6 +525,12 @@ pub const CLASSES: ClassExports = objc_classes! {
         release(env, old);
     }
     update(env, this);
+}
+- (())setReversesTitleShadowWhenHighlighted:(bool)value {
+    env.objc.borrow_mut::<UIButtonHostObject>(this).reverse_shadow = value;
+}
+- (bool)reversesTitleShadowWhenHighlighted {
+    env.objc.borrow::<UIButtonHostObject>(this).reverse_shadow
 }
 - (CGSize)titleShadowOffset {
     let label: id = msg![env; this titleLabel];

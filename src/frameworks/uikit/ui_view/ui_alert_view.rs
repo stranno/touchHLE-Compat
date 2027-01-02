@@ -20,6 +20,8 @@ struct UIAlertViewHostObject {
     delegate: id, // Weak, like UIKit's delegate property.
     buttons: Vec<String>,
     cancel_index: NSInteger,
+    sheet_style: Option<NSInteger>,
+    destructive_index: NSInteger,
     visible: bool,
 }
 impl_HostObject_with_superclass!(UIAlertViewHostObject);
@@ -33,6 +35,8 @@ impl Default for UIAlertViewHostObject {
             delegate: nil,
             buttons: Vec::new(),
             cancel_index: -1,
+            sheet_style: None,
+            destructive_index: -1,
             visible: false,
         }
     }
@@ -58,6 +62,13 @@ fn notify(env: &mut Environment, alert: id, selector: &str, index: Option<NSInte
     if delegate == nil || env.objc.get_host_object(delegate).is_none() {
         return;
     }
+    let sheet_selector;
+    let selector = if env.objc.borrow::<UIAlertViewHostObject>(alert).sheet_style.is_some() {
+        sheet_selector = selector.replace("alertView", "actionSheet").replace("AlertView", "ActionSheet");
+        &sheet_selector
+    } else {
+        selector
+    };
     let Some(sel) = env.objc.lookup_selector(selector) else { return };
     if !env.objc.object_has_method(&env.mem, delegate, sel) {
         return;
@@ -181,7 +192,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (NSInteger)firstOtherButtonIndex {
     let obj = env.objc.borrow::<UIAlertViewHostObject>(this);
-    (0..obj.buttons.len() as NSInteger).find(|&index| index != obj.cancel_index).unwrap_or(-1)
+    (0..obj.buttons.len() as NSInteger).find(|&index| index != obj.cancel_index && index != obj.destructive_index).unwrap_or(-1)
 }
 - (id)buttonTitleAtIndex:(NSInteger)index {
     let title = env.objc.borrow::<UIAlertViewHostObject>(this).buttons.get(index as usize).cloned();
@@ -210,8 +221,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     notify(env, this, "didPresentAlertView:", None);
     let obj = env.objc.borrow::<UIAlertViewHostObject>(this);
     if !obj.visible { return; }
-    let title = obj.title.clone().unwrap_or_default();
-    let message = obj.message.clone().unwrap_or_default();
+    let mut title = obj.title.clone().unwrap_or_default();
+    let mut message = obj.message.clone().unwrap_or_default();
+    // Mobile hosts may truncate long titles. Keep the question in the body.
+    if obj.sheet_style.is_some() {
+        message = std::mem::take(&mut title);
+    }
     let buttons = obj.buttons.clone();
     let cancel = if (0..buttons.len() as NSInteger).contains(&obj.cancel_index) {
         obj.cancel_index
@@ -238,6 +253,55 @@ pub const CLASSES: ClassExports = objc_classes! {
     dismiss(env, this, index, false);
 }
 
+@end
+
+// Share host dialog presentation and dismissal with alerts. Action sheets
+// number destructive first, then other actions, and finally cancel.
+@implementation UIActionSheet: UIAlertView
+- (id)initWithTitle:(id)title delegate:(id)delegate cancelButtonTitle:(id)cancel
+    destructiveButtonTitle:(id)destructive otherButtonTitles:(id)first, ...more {
+    let mut titles = Vec::new();
+    if destructive != nil { titles.push(destructive); }
+    if first != nil {
+        titles.push(first);
+        let mut args = more.start();
+        while titles.len() < 64 {
+            let next: id = args.next(env);
+            if next == nil { break; }
+            titles.push(next);
+        }
+    }
+    let cancel_index = if cancel != nil {
+        titles.push(cancel);
+        titles.len() as NSInteger - 1
+    } else { -1 };
+    let this: id = msg_super![env; this init];
+    let title = string(env, title);
+    let buttons = titles.into_iter().map(|t| string(env, t).unwrap()).collect();
+    let obj = env.objc.borrow_mut::<UIAlertViewHostObject>(this);
+    obj.title = title;
+    obj.delegate = delegate;
+    obj.buttons = buttons;
+    obj.cancel_index = cancel_index;
+    obj.destructive_index = if destructive == nil { -1 } else { 0 };
+    obj.sheet_style = Some(0);
+    this
+}
+- (NSInteger)destructiveButtonIndex {
+    env.objc.borrow::<UIAlertViewHostObject>(this).destructive_index
+}
+- (())setDestructiveButtonIndex:(NSInteger)index {
+    env.objc.borrow_mut::<UIAlertViewHostObject>(this).destructive_index = index;
+}
+- (NSInteger)actionSheetStyle {
+    env.objc.borrow::<UIAlertViewHostObject>(this).sheet_style.unwrap_or_default()
+}
+- (())setActionSheetStyle:(NSInteger)style {
+    env.objc.borrow_mut::<UIAlertViewHostObject>(this).sheet_style = Some(style);
+}
+- (())showInView:(id)_view {
+    let () = msg![env; this show];
+}
 @end
 
 };

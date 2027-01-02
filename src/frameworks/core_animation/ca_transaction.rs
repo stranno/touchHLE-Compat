@@ -76,7 +76,9 @@ impl ThreadLocalState {
 
     pub fn commit_implicit_transaction(env: &mut Environment) {
         let state = ThreadLocalState::get_mut(env);
-        assert!(state.explicit_transactions.is_empty()); // TODO: Verify what should happen
+        // Guest code can span more than one run-loop iteration between
+        // begin and commit. Only flush the implicit transaction here.
+        // Explicit transactions remain owned by their matching commit.
         if let Some(transaction) = std::mem::take(&mut state.implicit_transaction) {
             transaction.commit(env);
         }

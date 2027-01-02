@@ -6040,6 +6040,43 @@ int test_NSKeyedArchiver_encodeIntForKey() {
 }
 @end
 
+int test_legacy_pet_archive_and_actions() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  NSMutableData *data = [NSMutableData data];
+  NSString *name = [NSString stringWithUTF8String:"name"];
+  NSString *age = [NSString stringWithUTF8String:"age"];
+  NSString *date = [NSString stringWithUTF8String:"date"];
+  NSMutableString *empty = [NSMutableString new];
+  NSKeyedArchiver *writer =
+      [[NSKeyedArchiver alloc] initForWritingWithMutableData:data];
+  [writer encodeObject:empty forKey:name];
+  [writer encodeObject:[NSNumber numberWithFloat:0.25f] forKey:age];
+  [writer encodeObject:[NSDate dateWithTimeIntervalSince1970:123.5] forKey:date];
+  [writer finishEncoding];
+  [writer release];
+  [empty release];
+
+  NSKeyedUnarchiver *reader =
+      [[NSKeyedUnarchiver alloc] initForReadingWithData:data];
+  NSMutableString *text = [reader decodeObjectForKey:name];
+  [text appendString:name];
+  NSNumber *number = [reader decodeObjectForKey:age];
+  NSDate *time = [reader decodeObjectForKey:date];
+  int result = ![text isEqualToString:name] ? -1 :
+      [number floatValue] != 0.25f ? -2 :
+      [time timeIntervalSince1970] != 123.5 ? -3 : 0;
+  [reader finishDecoding];
+  [reader release];
+
+  UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:name delegate:nil
+      cancelButtonTitle:date destructiveButtonTitle:age otherButtonTitles:name, age, nil];
+  if ([sheet destructiveButtonIndex] != 0 || [sheet firstOtherButtonIndex] != 1 ||
+      [sheet cancelButtonIndex] != 3) result = -4;
+  [sheet release];
+  [pool drain];
+  return result;
+}
+
 int test_keyed_archive_nil_and_literal_null() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSMutableData *data = [NSMutableData data];
@@ -7210,6 +7247,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_legacy_pet_archive_and_actions),
     FUNC_DEF(test_keyed_archive_nil_and_literal_null),
     FUNC_DEF(test_finishDecoding_and_NSCopyObject),
     FUNC_DEF(test_NSKeyedArchiver_NSKeyedUnarchiver),

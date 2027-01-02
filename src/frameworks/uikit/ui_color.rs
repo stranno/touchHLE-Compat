@@ -140,6 +140,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UIColorComponentCount");
     let count: NSInteger = msg![env; coder decodeIntegerForKey:key_ns_string];
 
+    if count == 0 {
+        let key = get_static_str(env, "UIPatternSelector");
+        let selector: id = msg![env; coder decodeObjectForKey:key];
+        if selector != crate::objc::nil && crate::frameworks::foundation::ns_string::to_rust_string(env, selector) == "groupTableViewBackgroundColor" {
+            // Approximate the legacy striped background with its average tint.
+            return msg![env; this initWithRed:0.77f32 green:0.80f32 blue:0.84f32 alpha:1.0f32];
+        }
+    }
     match count {
         4 => {
             let key_ns_string = get_static_str(env, "UIRed");

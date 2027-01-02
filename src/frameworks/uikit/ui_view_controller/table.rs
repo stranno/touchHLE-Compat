@@ -26,6 +26,7 @@ struct Table {
     source: id,
     // (view, section, row). Header views use row -1.
     rows: Vec<(id, NSInteger, NSInteger)>,
+    separator: Option<NSInteger>,
     height: f32,
     loading: bool,
     press: Option<CGPoint>,
@@ -43,6 +44,7 @@ struct Item {
 impl HostObject for Item {}
 #[derive(Default)]
 struct Button {
+    image: id,
     disabled: bool,
     custom: id,
     title: id,
@@ -150,7 +152,8 @@ fn reload(env: &mut Environment, table: id) {
             if cell == nil {
                 continue;
             }
-            let frame = rect(margin, y, width, h - 1.);
+            let gap = if env.objc.borrow::<Table>(table).separator == Some(0) { 0. } else { 1. };
+            let frame = rect(margin, y, width, h - gap);
             () = msg![env; cell setFrame:frame];
             () = msg![env; cell setUserInteractionEnabled:false];
             if responds(env, delegate, "tableView:accessoryTypeForRowWithIndexPath:") {
@@ -267,6 +270,22 @@ pub const CLASSES: ClassExports = objc_classes! {
     let this: id = msg_super![env; this initWithFrame:frame];
     env.objc.borrow_mut::<Table>(this).style = style;
     this
+}
+- (id)initWithCoder:(id)coder {
+    let this: id = msg_super![env; this initWithCoder:coder];
+    let key = get_static_str(env, "UIStyle");
+    let style: NSInteger = msg![env; coder decodeIntegerForKey:key];
+    env.objc.borrow_mut::<Table>(this).style = style;
+    let key = get_static_str(env, "UIClipsToBounds");
+    let clip: bool = msg![env; coder decodeBoolForKey:key];
+    () = msg![env; this setClipsToBounds:clip];
+    this
+}
+- (())setSeparatorStyle:(NSInteger)style {
+    env.objc.borrow_mut::<Table>(this).separator = Some(style);
+}
+- (NSInteger)separatorStyle {
+    env.objc.borrow::<Table>(this).separator.unwrap_or(1)
 }
 - (())setDataSource:(id)source {
     env.objc.borrow_mut::<Table>(this).source = source;
@@ -538,6 +557,27 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc
         .alloc_object(this, Box::<Button>::default(), &mut env.mem)
 }
+- (id)initWithCoder:(id)coder {
+    let key = get_static_str(env, "UIImage");
+    let image: id = msg![env; coder decodeObjectForKey:key];
+    let key = get_static_str(env, "UITitle");
+    let title: id = msg![env; coder decodeObjectForKey:key];
+    let key = get_static_str(env, "UIEnabled");
+    let present: bool = msg![env; coder containsValueForKey:key];
+    let enabled: bool = !present || msg![env; coder decodeBoolForKey:key];
+    retain(env, image);
+    retain(env, title);
+    let b = env.objc.borrow_mut::<Button>(this);
+    b.title = title;
+    b.image = image;
+    b.disabled = !enabled;
+    this
+}
+- (())addTarget:(id)target action:(SEL)action forControlEvents:(u32)_mask {
+    let b = env.objc.borrow_mut::<Button>(this);
+    b.target = target;
+    b.action = Some(action);
+}
 - (id)initWithBarButtonSystemItem:(NSInteger)kind target:(id)target action:(SEL)action {
     let title = get_static_str(
         env,
@@ -557,6 +597,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithTitle:(id)title style:(NSInteger)_style target:(id)target action:(SEL)action {
     retain(env, title);
     *env.objc.borrow_mut::<Button>(this) = Button {
+        image: nil,
         disabled: false,
         custom: nil,
         title,
@@ -583,6 +624,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let title = env.objc.borrow::<Button>(this).title;
     let custom = env.objc.borrow::<Button>(this).custom;
+    let image = env.objc.borrow::<Button>(this).image;
+    release(env, image);
     release(env, custom);
     release(env, title);
     env.objc.dealloc_object(this, &mut env.mem);
@@ -600,6 +643,20 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc
         .alloc_object(this, Box::<Toolbar>::default(), &mut env.mem)
 }
+- (id)initWithCoder:(id)coder {
+    let this: id = msg_super![env; this initWithCoder:coder];
+    let key = get_static_str(env, "UIItems");
+    let items: id = msg![env; coder decodeObjectForKey:key];
+    () = msg![env; this setItems:items];
+    this
+}
+- (())awakeFromNib {
+    () = msg![env; this layoutSubviews];
+}
+- (())setTintColor:(id)color {
+    () = msg![env; this setBackgroundColor:color];
+}
+- (id)tintColor { msg![env; this backgroundColor] }
 - (())setBarStyle:(NSInteger)style {
     let color: id = if style == 0 {
         msg_class![env; UIColor lightGrayColor]
@@ -655,6 +712,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             target,
             action,
             disabled,
+            image,
             custom,
         } = *env.objc.borrow::<Button>(item);
         if custom != nil {
@@ -679,7 +737,11 @@ pub const CLASSES: ClassExports = objc_classes! {
             "reload" => get_static_str(env, "Reload"),
             _ => title,
         };
-        () = msg![env; b setTitle:title forState:0u32];
+        if image != nil {
+            () = msg![env; b setImage:image forState:0u32];
+        } else {
+            () = msg![env; b setTitle:title forState:0u32];
+        }
         () = msg![env; b setEnabled:(!disabled)];
         () = msg![env; b addTarget:target action:action forControlEvents:64u32];
         () = msg![env; this addSubview:b];

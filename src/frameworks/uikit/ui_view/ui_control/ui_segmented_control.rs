@@ -19,11 +19,13 @@ struct UISegmentedControlHostObject {
     superclass: super::UIControlHostObject,
     segments: Vec<id>,
     selected: NSInteger,
+    style: NSInteger,
+    tint: id,
 }
 impl_HostObject_with_superclass!(UISegmentedControlHostObject);
 impl Default for UISegmentedControlHostObject {
     fn default() -> Self {
-        Self { superclass: Default::default(), segments: Vec::new(), selected: -1 }
+        Self { superclass: Default::default(), segments: Vec::new(), selected: -1, style: 0, tint: nil }
     }
 }
 
@@ -40,7 +42,11 @@ fn refresh_segment(env: &mut Environment, segment: id) {
     let label = env.objc.borrow::<UISegmentHostObject>(segment).title;
     if label == nil { return; }
     let selected: bool = msg![env; segment isSelected];
-    let background: id = if selected {
+    let parent: id = msg![env; segment superview];
+    let tint = if parent != nil && env.objc.get_host_object(parent).unwrap().as_any().is::<UISegmentedControlHostObject>() {
+        env.objc.borrow::<UISegmentedControlHostObject>(parent).tint
+    } else { nil };
+    let background: id = if selected && tint != nil { tint } else if selected {
         msg_class![env; UIColor colorWithRed:0.19f32 green:0.40f32 blue:0.67f32 alpha:1.0f32]
     } else {
         msg_class![env; UIColor colorWithWhite:0.36f32 alpha:1.0f32]
@@ -111,6 +117,45 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (id)initWithFrame:(CGRect)frame { msg_super![env; this initWithFrame:frame] }
 
+- (id)initWithItems:(id)items {
+    let count: NSUInteger = msg![env; items count];
+    let frame = CGRect { origin: CGPoint::default(), size: CGSize { width: 60. * count as f32, height: 44. } };
+    let this: id = msg![env; this initWithFrame:frame];
+    for i in 0..count {
+        let item: id = msg![env; items objectAtIndex:i];
+        let segment: id = msg_class![env; UISegment alloc];
+        let segment: id = msg![env; segment initWithFrame:frame];
+        let label = env.objc.borrow::<UISegmentHostObject>(segment).title;
+        let string = env.objc.get_known_class("NSString", &mut env.mem);
+        if msg![env; item isKindOfClass:string] {
+            () = msg![env; label setText:item];
+        }
+        () = msg![env; this addSubview:segment];
+        env.objc.borrow_mut::<UISegmentedControlHostObject>(this).segments.push(segment);
+    }
+    layout(env, this);
+    this
+}
+- (())setTitle:(id)title forSegmentAtIndex:(NSUInteger)index {
+    let segment = env.objc.borrow::<UISegmentedControlHostObject>(this).segments[index as usize];
+    let label = env.objc.borrow::<UISegmentHostObject>(segment).title;
+    () = msg![env; label setText:title];
+}
+- (())setSegmentedControlStyle:(NSInteger)style {
+    env.objc.borrow_mut::<UISegmentedControlHostObject>(this).style = style;
+}
+- (NSInteger)segmentedControlStyle {
+    env.objc.borrow::<UISegmentedControlHostObject>(this).style
+}
+- (())setTintColor:(id)tint {
+    retain(env, tint);
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<UISegmentedControlHostObject>(this).tint, tint);
+    release(env, old);
+    layout(env, this);
+}
+- (id)tintColor {
+    env.objc.borrow::<UISegmentedControlHostObject>(this).tint
+}
 - (id)initWithCoder:(id)coder {
     let this: id = msg_super![env; this initWithCoder:coder];
     // UISubviews is in paint order, which can be reversed. UISegments is
@@ -141,6 +186,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let segments = std::mem::take(&mut env.objc.borrow_mut::<UISegmentedControlHostObject>(this).segments);
     for segment in segments { release(env, segment); }
+    let tint = env.objc.borrow::<UISegmentedControlHostObject>(this).tint;
+    release(env, tint);
     () = msg_super![env; this dealloc];
 }
 

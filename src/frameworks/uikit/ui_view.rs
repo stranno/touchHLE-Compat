@@ -73,6 +73,7 @@ const UIViewAnimationCurveLinear: UIViewAnimationCurve = 3;
 pub struct State {
     /// List of views for internal purposes. Non-retaining!
     pub(super) views: Vec<id>,
+    pub(super) animated_images: Vec<id>,
     pub ui_window: ui_window::State,
     pub animation_block_count: usize,
     // UIKit starts with animations enabled, independently of block nesting.
@@ -188,6 +189,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     !env.framework_state.uikit.ui_view.animations_disabled
 }
 
++ (())setAnimationTransition:(NSInteger)transition forView:(id)view cache:(bool)cache {
+    // The view hierarchy changes immediately. Flip and curl effects are
+    // not yet rendered by the Core Animation compositor.
+    log_dbg!("Transition {} for {:?}, cache={}", transition, view, cache);
+}
 + (())setAnimationDuration:(NSTimeInterval)duration {
     log_dbg!("[UIView setAnimationDuration:{:?}]", duration);
     () = msg_class![env; CATransaction setAnimationDuration:duration];
@@ -794,7 +800,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setClipsToBounds:(bool)clips {
-    todo_objc_setter!(this, clips);
+    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    () = msg![env; layer setMasksToBounds:clips];
+}
+- (bool)clipsToBounds {
+    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    msg![env; layer masksToBounds]
 }
 
 - (bool)isOpaque {

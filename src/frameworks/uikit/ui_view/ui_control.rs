@@ -42,6 +42,7 @@ struct UIControlHostObject {
     enabled: bool,
     selected: bool,
     highlighted: bool,
+    horizontal_alignment: NSInteger,
     contentVerticalAlignment: UIControlContentVerticalAlignment,
     /// `UITouch*` of the touch currently being tracked, [nil] if none
     tracked_touch: id,
@@ -58,6 +59,7 @@ impl Default for UIControlHostObject {
             enabled: true,
             selected: false,
             highlighted: false,
+            horizontal_alignment: 0,
             contentVerticalAlignment: UIControlContentVerticalAlignmentCenter,
             tracked_touch: nil,
             tracking: false,
@@ -189,6 +191,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<UIControlHostObject>(this).highlighted = highlighted;
 }
 
+- (NSInteger)contentHorizontalAlignment {
+    env.objc.borrow::<UIControlHostObject>(this).horizontal_alignment
+}
+- (())setContentHorizontalAlignment:(NSInteger)value {
+    env.objc.borrow_mut::<UIControlHostObject>(this).horizontal_alignment = value;
+    () = msg![env; this setNeedsLayout];
+}
 - (NSInteger)contentVerticalAlignment {
     env.objc.borrow::<UIControlHostObject>(this).contentVerticalAlignment
 }

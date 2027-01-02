@@ -116,6 +116,7 @@ typedef enum {
 - (BOOL)isEqualToString:(NSString *)other;
 @end
 @interface NSMutableString : NSString
+- (void)appendString:(NSString *)value;
 - (void)deleteCharactersInRange:(NSRange)range;
 @end
 
@@ -139,6 +140,7 @@ typedef enum {
 @end
 
 @interface NSNumber : NSValue
+- (float)floatValue;
 + (NSNumber *)numberWithInt:(int)value;
 + (NSNumber *)numberWithFloat:(float)value;
 + (NSNumber *)numberWithBool:(bool)value;
@@ -147,6 +149,20 @@ typedef enum {
 NSString *NSStringFromClass(Class);
 
 typedef double NSTimeInterval;
+
+@interface NSDate : NSObject
++ (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)seconds;
+- (NSTimeInterval)timeIntervalSince1970;
+@end
+
+@interface UIActionSheet : NSObject
+- (id)initWithTitle:(NSString *)title delegate:(id)delegate
+    cancelButtonTitle:(NSString *)cancel destructiveButtonTitle:(NSString *)destructive
+    otherButtonTitles:(NSString *)first, ...;
+- (NSInteger)destructiveButtonIndex;
+- (NSInteger)firstOtherButtonIndex;
+- (NSInteger)cancelButtonIndex;
+@end
 
 @interface NSScanner : NSObject
 + (instancetype)scannerWithString:(NSString *)string;

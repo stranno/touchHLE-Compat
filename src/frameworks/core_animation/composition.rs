@@ -363,6 +363,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 root_layer,
                 cumulative_transform,
                 opacity,
+                Clip { edges: [0, 0, fb_width as i32, fb_height as i32], height: fb_height as i32, active: false },
             );
         }
     }
@@ -474,6 +475,28 @@ fn display_layers(env: &mut Environment, root_layer: id) {
     }
 }
 
+// Framebuffer pixel coordinates, measured from the top left. For rotated
+// layers the enclosing rectangle approximates the transformed mask.
+#[derive(Clone, Copy)]
+struct Clip {
+    edges: [i32; 4],
+    height: i32,
+    active: bool,
+}
+
+impl Clip {
+    unsafe fn apply(self, env: &mut Environment) {
+        let mut gl = env.window.as_mut().unwrap().make_internal_gl_ctx_current();
+        if self.active {
+            let [l, t, r, b] = self.edges;
+            gl.Enable(gles11::SCISSOR_TEST);
+            gl.Scissor(l, self.height - b, r - l, b - t);
+        } else {
+            gl.Disable(gles11::SCISSOR_TEST);
+        }
+    }
+}
+
 /// Traverses the layer tree and draws each layer.
 unsafe fn composite_layer_recursive(
     env: &mut Environment,
@@ -481,6 +504,7 @@ unsafe fn composite_layer_recursive(
     layer: id,
     cumulative_transform: Matrix<4>,
     opacity: CGFloat,
+    parent: Clip,
 ) {
     // TODO: this can't handle zPosition among other things, but it is not
     //       supported yet :)
@@ -498,6 +522,27 @@ unsafe fn composite_layer_recursive(
     let cumulative_transform =
         <Matrix<4> as From<_>>::from(host_obj.superlayer_to_layer_transform())
             .multiply(&cumulative_transform);
+    let mut clip = parent;
+    if host_obj.masks_to_bounds {
+        let scale = env.options.scale_hack.get() as f32;
+        let bounds = host_obj.bounds;
+        let mut rect = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for x in [bounds.origin.x, bounds.origin.x + bounds.size.width] {
+            for y in [bounds.origin.y, bounds.origin.y + bounds.size.height] {
+                let [px, py, ..] = cumulative_transform.transform([x, y, 0., 1.]);
+                let x = (px * scale).round() as i32;
+                let y = (py * scale).round() as i32;
+                rect = [rect[0].min(x), rect[1].min(y), rect[2].max(x), rect[3].max(y)];
+            }
+        }
+        let [l, t, r, b] = parent.edges;
+        clip.edges = [l.max(rect[0]), t.max(rect[1]), r.min(rect[2]), b.min(rect[3])];
+        if clip.edges[0] >= clip.edges[2] || clip.edges[1] >= clip.edges[3] {
+            return;
+        }
+        clip.active = true;
+        clip.apply(env);
+    }
     let need_texture = has_presented_pixels
         || host_obj.presented_gpu_frame.is_some()
         || host_obj.contents != nil
@@ -522,14 +567,17 @@ unsafe fn composite_layer_recursive(
     // current child order, including changes made by animation callbacks.
     let sublayers = env.objc.borrow::<CALayerHostObject>(layer).sublayers.clone();
     for child_layer in sublayers {
-        // TODO: clipping/masksToBounds support
         composite_layer_recursive(
             env,
             animation_state,
             child_layer,
             cumulative_transform,
             opacity,
+            clip,
         );
+    }
+    if host_obj.masks_to_bounds {
+        parent.apply(env);
     }
 }
 

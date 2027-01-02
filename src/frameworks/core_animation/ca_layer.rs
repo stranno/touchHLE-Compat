@@ -56,6 +56,7 @@ pub(super) struct CALayerHostObject {
     pub(super) position: CGPoint,
     pub(super) anchor_point: CGPoint,
     pub(super) affine_transform: CGAffineTransform,
+    pub(super) masks_to_bounds: bool,
     pub(super) hidden: bool,
     pub(super) opaque: bool,
     pub(super) opacity: f32,
@@ -143,6 +144,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         position: CGPoint { x: 0.0, y: 0.0 },
         anchor_point: CGPoint { x: 0.5, y: 0.5 },
         affine_transform: CGAffineTransformIdentity,
+        masks_to_bounds: false,
         hidden: false,
         opaque: false,
         opacity: 1.0,
@@ -364,6 +366,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this setBounds:new_bounds];
 }
 
+- (bool)masksToBounds {
+    env.objc.borrow::<CALayerHostObject>(this).masks_to_bounds
+}
+- (())setMasksToBounds:(bool)enabled {
+    env.objc.borrow_mut::<CALayerHostObject>(this).masks_to_bounds = enabled;
+}
 - (bool)isHidden {
     env.objc.borrow::<CALayerHostObject>(this).hidden
 }

@@ -10,17 +10,71 @@ use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::get_static_str;
 use crate::frameworks::foundation::NSTimeInterval;
 use crate::objc::{
-    id, impl_HostObject_with_superclass, msg, msg_super, objc_classes, release, retain,
-    todo_objc_setter, ClassExports, NSZonePtr,
+    id, impl_HostObject_with_superclass, msg, msg_super, nil, objc_classes, release, retain,
+    ClassExports, NSZonePtr,
 };
+
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct UIImageViewHostObject {
     superclass: super::UIViewHostObject,
     /// `UIImage*`
     image: id,
+    frames: id,
+    duration: NSTimeInterval,
+    repeats: u32,
+    start: Option<Instant>,
+    last_frame: Option<u32>,
 }
 impl_HostObject_with_superclass!(UIImageViewHostObject);
+
+// Advance from elapsed time so a delayed run loop skips missed frames.
+pub(crate) fn tick(env: &mut crate::Environment) -> Option<Instant> {
+    let now = Instant::now();
+    let mut next = None;
+    for view in env.framework_state.uikit.ui_view.animated_images.clone() {
+        if !env
+            .framework_state
+            .uikit
+            .ui_view
+            .animated_images
+            .contains(&view)
+        {
+            continue;
+        }
+        let frames = env.objc.borrow::<UIImageViewHostObject>(view).frames;
+        let count: u32 = msg![env; frames count];
+        let obj = env.objc.borrow_mut::<UIImageViewHostObject>(view);
+        let Some(start) = obj.start else { continue };
+        if count == 0 {
+            () = msg![env; view stopAnimating];
+            continue;
+        }
+        let duration = if obj.duration.is_finite() && obj.duration > 0.0 {
+            obj.duration
+        } else {
+            count as f64 / 30.0
+        };
+        let cycles = now.duration_since(start).as_secs_f64() / duration;
+        if obj.repeats != 0 && cycles >= obj.repeats as f64 {
+            () = msg![env; view stopAnimating];
+            continue;
+        }
+        let position = cycles * count as f64;
+        let remaining = (1.0 - position.fract()) * duration / count as f64;
+        let due = now + Duration::from_secs_f64(remaining.clamp(0.001, 60.0));
+        next = Some(next.map_or(due, |old: Instant| old.min(due)));
+        let index = position as u64 % count as u64;
+        if obj.last_frame.replace(index as u32) != Some(index as u32) {
+            let frame: id = msg![env; frames objectAtIndex:(index as u32)];
+            let contents: CGImageRef = msg![env; frame CGImage];
+            let layer: id = msg![env; view layer];
+            () = msg![env; layer setContents:contents];
+        }
+    }
+    next
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -43,9 +97,10 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 - (())dealloc {
     let &UIImageViewHostObject {
-        superclass: _,
-        image,
+        image, frames, ..
     } = env.objc.borrow(this);
+    env.framework_state.uikit.ui_view.animated_images.retain(|&v| v != this);
+    release(env, frames);
     release(env, image);
     msg_super![env; this dealloc]
 }
@@ -91,25 +146,49 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; layer setContents:cg_image];
 }
 
-- (())setAnimationImages:(id)images { // NSArray<UIImage *>*
-    todo_objc_setter!(this, images);
-    // TODO: Use all images in the array instead of just the first one
-    let first_image: id = msg![env; images objectAtIndex:0u32];
-    () = msg![env; this setImage:first_image];
+- (id)animationImages {
+    env.objc.borrow::<UIImageViewHostObject>(this).frames
 }
-
+- (())setAnimationImages:(id)images {
+    let frames: id = msg![env; images copy];
+    let obj = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    let old = std::mem::replace(&mut obj.frames, frames);
+    obj.last_frame = None;
+    release(env, old);
+}
+- (NSTimeInterval)animationDuration {
+    env.objc.borrow::<UIImageViewHostObject>(this).duration
+}
 - (())setAnimationDuration:(NSTimeInterval)duration {
-    todo_objc_setter!(this, duration);
+    env.objc.borrow_mut::<UIImageViewHostObject>(this).duration = duration;
 }
-
+- (u32)animationRepeatCount {
+    env.objc.borrow::<UIImageViewHostObject>(this).repeats
+}
+- (())setAnimationRepeatCount:(u32)count {
+    env.objc.borrow_mut::<UIImageViewHostObject>(this).repeats = count;
+}
+- (bool)isAnimating {
+    env.objc.borrow::<UIImageViewHostObject>(this).start.is_some()
+}
 - (())startAnimating {
-    log!("TODO: [(UIImageView*) {:?} startAnimating]", this);
+    let obj = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    if obj.frames != nil && obj.start.is_none() {
+        obj.start = Some(Instant::now());
+        obj.last_frame = None;
+        env.framework_state.uikit.ui_view.animated_images.push(this);
+    }
 }
-
 - (())stopAnimating {
-    log!("TODO: [(UIImageView*) {:?} stopAnimating]", this);
+    let obj = env.objc.borrow_mut::<UIImageViewHostObject>(this);
+    if obj.start.take().is_some() {
+        let image = obj.image;
+        env.framework_state.uikit.ui_view.animated_images.retain(|&v| v != this);
+        let contents: CGImageRef = msg![env; image CGImage];
+        let layer: id = msg![env; this layer];
+        () = msg![env; layer setContents:contents];
+    }
 }
-
 @end
 
 };
