@@ -100,3 +100,53 @@ Rotated masks use enclosing rectangles. Sound output, long-term pet health,
 every shop item, online services, backup and device-specific interaction
 remain unverified. For a quick device check, name a pet, buy an item,
 restart, check the inventory and try a free activity at the bottom of Store.
+
+## Settings follow-up (Android 1.3, Spanish)
+
+The Android report from b3fad423 (Adreno 750) ends after selecting button
+index 0, General. Reproduced locally by opening the gear menu and selecting
+General. SettingsView loads the country picker used by Top Gotchi along
+with the other settings. UIPickerView had no setDataSource: implementation
+and ignored its delegate. The nearby network reachability message was
+incidental. The failure occurred before the General pane could appear.
+
+The picker now asks the data source for component and row counts, asks
+the delegate for visible titles and centers the selection. Tapping an
+adjacent row or dragging vertically changes the selection on release.
+Only user changes trigger didSelectRow. The game initially reports zero
+countries while wiring its outlets. A second query after initialization
+returns 195 rows. A programmatic selection can also refresh an empty
+component before applying a saved index. The presentation uses flat text
+rows without wheel inertia or custom delegate views.
+
+- Opened General on 1.1.4 and 1.3. On 1.3 changed Brown to Pink, Medium
+  maintenance to Low and the laugh from New to Original. All three
+  selections persisted after closing and reopening the app.
+- Opened Top Gotchi settings, tapped United Kingdom and dragged to Italy.
+  Reopening the game restored Italy. Opened Backup offline. No upload,
+  restore or contact with the historical server was attempted.
+- ARM regression coverage includes a two-component picker, selection of
+  the final row, shrinking the data set and ensuring that programmatic
+  updates do not send selection callbacks. All 129 guest checks passed.
+  The Rust test result remains 98 passes and the known duplicate export.
+
+### Animation timing
+
+Temporary local instrumentation measured the interval requested by
+displayNextManualAnimationImage and the median time between image changes
+on the busiest image view. These samples cover particular animations
+under Linux. They are neither display refresh rates nor measurements of
+an original iPod.
+
+| Version | Requested interval | Observed median | Image assignments |
+| --- | ---: | ---: | ---: |
+| 1.1.4 | 64.87 ms | 64.95 ms | 299 |
+| 1.3 | 63.51 ms | 63.46 ms | 310 |
+
+In 1.0 a separate UIImageView sequence requested 31 frames in two seconds.
+In 1.3, changing maintenance from Medium to Low changed the viewsAndActions:
+timer from 90 to 300 seconds after restart. The sampled frame interval
+remained close to 63.5 ms. No timing override was added. A physical-device
+comparison should use the same release, maintenance setting and activity.
+For the resting pose, the supplied swaying and sunglasses JPEGs show
+the same shoe orientation. The plain image itself has no visible eyes.
