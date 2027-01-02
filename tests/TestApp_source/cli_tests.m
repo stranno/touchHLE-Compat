@@ -6044,27 +6044,30 @@ int test_legacy_pet_archive_and_actions() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSMutableData *data = [NSMutableData data];
   NSString *name = [NSString stringWithUTF8String:"name"];
-  NSString *age = [NSString stringWithUTF8String:"age"];
+  NSString *age = [NSString stringWithUTF8String:"años"];
   NSString *date = [NSString stringWithUTF8String:"date"];
   NSMutableString *empty = [NSMutableString new];
   NSKeyedArchiver *writer =
       [[NSKeyedArchiver alloc] initForWritingWithMutableData:data];
+  [writer encodeObject:age forKey:empty];
   [writer encodeObject:empty forKey:name];
   [writer encodeObject:[NSNumber numberWithFloat:0.25f] forKey:age];
   [writer encodeObject:[NSDate dateWithTimeIntervalSince1970:123.5] forKey:date];
   [writer finishEncoding];
   [writer release];
-  [empty release];
 
   NSKeyedUnarchiver *reader =
       [[NSKeyedUnarchiver alloc] initForReadingWithData:data];
   NSMutableString *text = [reader decodeObjectForKey:name];
+  NSString *localized = [reader decodeObjectForKey:empty];
+  [empty release];
   [text appendString:name];
   NSNumber *number = [reader decodeObjectForKey:age];
   NSDate *time = [reader decodeObjectForKey:date];
   int result = ![text isEqualToString:name] ? -1 :
       [number floatValue] != 0.25f ? -2 :
-      [time timeIntervalSince1970] != 123.5 ? -3 : 0;
+      [time timeIntervalSince1970] != 123.5 ? -3 :
+      ![localized isEqualToString:age] ? -5 : 0;
   [reader finishDecoding];
   [reader release];
 
