@@ -150,11 +150,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow::<UIImageViewHostObject>(this).frames
 }
 - (())setAnimationImages:(id)images {
+    // iGotchi 1.0 explicitly releases [view animationImages] just before
+    // replacing it. Check the old array before copying the new one because
+    // the guest allocator may reuse the same address during that copy.
+    let old = env.objc.borrow::<UIImageViewHostObject>(this).frames;
+    let release_old = env.objc.get_host_object(old).is_some();
     let frames: id = msg![env; images copy];
     let obj = env.objc.borrow_mut::<UIImageViewHostObject>(this);
-    let old = std::mem::replace(&mut obj.frames, frames);
+    obj.frames = frames;
     obj.last_frame = None;
-    release(env, old);
+    if release_old { release(env, old); }
 }
 - (NSTimeInterval)animationDuration {
     env.objc.borrow::<UIImageViewHostObject>(this).duration

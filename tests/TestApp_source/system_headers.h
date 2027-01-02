@@ -617,6 +617,8 @@ typedef enum {
 + (instancetype)imageWithCGImage:(CGImageRef)cgImage;
 @end
 @interface UIImageView : UIView
+- (NSArray *)animationImages;
+- (void)setAnimationImages:(NSArray *)images;
 - (void)setImage:(UIImage *)image;
 @end
 @interface UIControl : UIView

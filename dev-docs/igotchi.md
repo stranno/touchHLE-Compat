@@ -50,6 +50,11 @@ later builds declare a minimum OS of 2.0. The earlier ones omit this field.
    repeat counts and restores the static image on stop. Explicit animation
    transactions can cross a run-loop boundary in 1.0. Only implicit work
    is committed automatically, leaving explicit work for the guest to commit.
+   A longer run exposed another 1.0 problem. At 0xaeea the guest reads
+   animationImages, then releases the returned array at 0xaef2 before
+   replacing it at 0xaf04. If that destroyed the array, the setter used to
+   release it again. The setter now checks liveness before the incoming
+   copy can reuse the address. This is local to UIImageView.
 5. **Using the store.** Loading store rows needs bundle lookup, a legacy
    grouped background and section/row access by index. The compositor now
    intersects nested rectangular masks in framebuffer pixels. The scissor
@@ -75,7 +80,8 @@ testing without changing the system clock or shipping a time override.
   Entered Tooth Decay and observed scoring in 1.3. Tested a separate
   Spanish 1.3 first run, store, restart and status screen with
   `--preferred-languages=es`.
-- The ARM integration suite passed 127 checks, including a round trip for
+- The ARM integration suite passed 128 checks, including the 1.0 extra
+  release sequence and a round trip for
   mutable and localized strings, a date, a float and action-sheet indexing.
   Local Clang needed `CCC_OVERRIDE_OPTIONS=+-Wno-error=implicit-function-declaration`
   for a pre-existing guest test build issue. Rust tests passed 98 checks,

@@ -6040,6 +6040,21 @@ int test_NSKeyedArchiver_encodeIntForKey() {
 }
 @end
 
+int test_replace_released_animation_images() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  UIImageView *view = [UIImageView new];
+  NSArray *frames = [[NSArray alloc] initWithObjects:view, nil];
+  [view setAnimationImages:frames];
+  [frames release];
+  // Mirror the extra release in iGotchi 1.0 before the next setter.
+  [[view animationImages] release];
+  [view setAnimationImages:nil];
+  int result = [view animationImages] == nil ? 0 : -1;
+  [view release];
+  [pool drain];
+  return result;
+}
+
 int test_legacy_pet_archive_and_actions() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   NSMutableData *data = [NSMutableData data];
@@ -7250,6 +7265,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_replace_released_animation_images),
     FUNC_DEF(test_legacy_pet_archive_and_actions),
     FUNC_DEF(test_keyed_archive_nil_and_literal_null),
     FUNC_DEF(test_finishDecoding_and_NSCopyObject),
