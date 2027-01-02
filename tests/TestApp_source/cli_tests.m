@@ -6057,6 +6057,38 @@ int test_NSKeyedArchiver_encodeIntForKey() {
 }
 @end
 
+@interface SeparatorSource : NSObject
+@end
+
+@implementation SeparatorSource
+- (NSInteger)tableView:(id)table numberOfRowsInSection:(NSInteger)section {
+  return 2;
+}
+- (id)tableView:(id)table cellForRowAtIndexPath:(id)path {
+  return [[[UITableViewCell alloc] initWithFrame:CGRectMake(0, 0, 100, 44)
+                                reuseIdentifier:nil] autorelease];
+}
+@end
+
+int test_table_separators() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  SeparatorSource *source = [SeparatorSource new];
+  UITableView *table = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 100, 150)];
+  [table setDataSource:source];
+  [table setSeparatorColor:[UIColor blackColor]];
+  [table reloadData];
+  [table reloadData];
+  int result = ([table separatorColor] != [UIColor blackColor] ||
+                [[table subviews] count] != 4) ? -1 : 0;
+  [table setSeparatorStyle:0];
+  if ([[table subviews] count] != 2) result = -2;
+  [table setSeparatorColor:nil];
+  [table release];
+  [source release];
+  [pool drain];
+  return result;
+}
+
 int test_picker_selection() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   PickerSource *source = [PickerSource new];
@@ -6723,10 +6755,8 @@ extern Class NSClassFromString(NSString *);
 - (NSInteger)row;
 @end
 
-@interface UITableView : UIView
-- (void)setDataSource:(id)source;
+@interface UITableView (TestRows)
 - (void)setRowHeight:(float)height;
-- (void)reloadData;
 - (id)cellForRowAtIndexPath:(NSIndexPath *)path;
 - (NSIndexPath *)indexPathForRowAtPoint:(CGPoint)point;
 @end
@@ -7303,6 +7333,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_table_separators),
     FUNC_DEF(test_picker_selection),
     FUNC_DEF(test_replace_released_animation_images),
     FUNC_DEF(test_legacy_pet_archive_and_actions),

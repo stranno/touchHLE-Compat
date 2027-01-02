@@ -616,6 +616,18 @@ typedef enum {
 + (id)imageWithData:(NSData *)data;
 + (instancetype)imageWithCGImage:(CGImageRef)cgImage;
 @end
+@interface UITableView : UIView
+- (void)setDataSource:(id)source;
+- (void)setSeparatorColor:(UIColor *)color;
+- (UIColor *)separatorColor;
+- (void)setSeparatorStyle:(NSInteger)style;
+- (void)reloadData;
+@end
+
+@interface UITableViewCell : UIView
+- (id)initWithFrame:(CGRect)frame reuseIdentifier:(NSString *)identifier;
+@end
+
 @interface UIPickerView : UIView
 - (void)setDataSource:(id)source;
 - (void)setDelegate:(id)delegate;

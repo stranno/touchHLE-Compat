@@ -27,6 +27,8 @@ struct Table {
     // (view, section, row). Header views use row -1.
     rows: Vec<(id, NSInteger, NSInteger)>,
     separator: Option<NSInteger>,
+    separator_color: id,
+    lines: Vec<id>, // owned by the table's subview hierarchy
     height: f32,
     loading: bool,
     press: Option<CGPoint>,
@@ -97,6 +99,36 @@ fn cell_label(env: &mut Environment, cell: id, detail: bool) -> id {
 fn responds(env: &Environment, obj: id, name: &str) -> bool {
     obj != nil && env.objc.object_has_method_named(&env.mem, obj, name)
 }
+// Default separators are the existing one-point gaps. For an explicit
+// color, fill only those gaps without changing the table background.
+fn update_separators(env: &mut Environment, table: id) {
+    let host = env.objc.borrow_mut::<Table>(table);
+    let color = host.separator_color;
+    let visible = host.separator != Some(0) && color != nil;
+    let lines = std::mem::take(&mut host.lines);
+    for line in lines {
+        () = msg![env; line removeFromSuperview];
+    }
+    if !visible {
+        return;
+    }
+    let rows = env.objc.borrow::<Table>(table).rows.clone();
+    for (cell, _, row) in rows {
+        if row < 0 {
+            continue;
+        }
+        let frame: CGRect = msg![env; cell frame];
+        let gap = rect(frame.origin.x, frame.origin.y + frame.size.height, frame.size.width, 1.);
+        let line: id = msg_class![env; UIView alloc];
+        let line: id = msg![env; line initWithFrame:gap];
+        () = msg![env; line setBackgroundColor:color];
+        () = msg![env; line setUserInteractionEnabled:false];
+        () = msg![env; table addSubview:line];
+        env.objc.borrow_mut::<Table>(table).lines.push(line);
+        release(env, line);
+    }
+}
+
 // Build all rows eagerly. This permits variable row heights and guest cell
 // subclasses without recycling cells that still belong to the previous model.
 fn reload(env: &mut Environment, table: id) {
@@ -205,6 +237,7 @@ fn reload(env: &mut Environment, table: id) {
         height: y + margin,
     };
     () = msg![env; table setContentSize:size];
+    update_separators(env, table);
     env.objc.borrow_mut::<Table>(table).loading = false;
 }
 #[derive(Default)]
@@ -282,7 +315,26 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 - (())setSeparatorStyle:(NSInteger)style {
-    env.objc.borrow_mut::<Table>(this).separator = Some(style);
+    let host = env.objc.borrow_mut::<Table>(this);
+    host.separator = Some(style);
+    if !host.loading { update_separators(env, this); }
+}
+- (id)separatorColor {
+    let color = env.objc.borrow::<Table>(this).separator_color;
+    if color == nil { msg_class![env; UIColor lightGrayColor] } else { color }
+}
+- (())setSeparatorColor:(id)color {
+    retain(env, color);
+    let host = env.objc.borrow_mut::<Table>(this);
+    let old = std::mem::replace(&mut host.separator_color, color);
+    let loading = host.loading;
+    release(env, old);
+    if !loading { update_separators(env, this); }
+}
+- (())dealloc {
+    let color = env.objc.borrow::<Table>(this).separator_color;
+    release(env, color);
+    () = msg_super![env; this dealloc];
 }
 - (NSInteger)separatorStyle {
     env.objc.borrow::<Table>(this).separator.unwrap_or(1)

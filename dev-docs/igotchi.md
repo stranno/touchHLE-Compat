@@ -150,3 +150,21 @@ remained close to 63.5 ms. No timing override was added. A physical-device
 comparison should use the same release, maintenance setting and activity.
 For the resting pose, the supplied swaying and sunglasses JPEGs show
 the same shoe orientation. The plain image itself has no visible eyes.
+
+## Number 1 toolbar button (Top Gotchi leaderboard)
+
+On Android build de129285, opening the leaderboard in 1.3 sent
+`setSeparatorColor:` to UITableView. This is a separate screen from the
+country picker in Settings. The missing selector stopped the emulator
+while the app was styling the table, before it could display any scores.
+
+UITableView now retains the requested color and fills the existing one-point
+gaps with non-interactive separators. Reloading removes the old lines.
+Section headers and tables with separators disabled do not receive lines.
+
+Reproduced with the Spanish 1.3 save on Linux. Opened the leaderboard
+three times, switched to the store and returned home to the animated pet.
+With networking disabled the guest displayed “Updating” and the toolbar
+remained usable. No server, submission or live ranking was tested.
+The ARM guest suite passed 130 checks, including separator color readback,
+two consecutive reloads and disabling separators.
