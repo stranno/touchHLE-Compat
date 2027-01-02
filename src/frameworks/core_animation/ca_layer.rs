@@ -8,6 +8,7 @@
 use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_animation::ca_transaction;
 use crate::frameworks::core_foundation::time::CFTimeInterval;
+use super::ca_transform_3d::CATransform3D;
 use crate::frameworks::core_graphics::cg_affine_transform::{
     CGAffineTransform, CGAffineTransformIdentity,
 };
@@ -55,6 +56,7 @@ pub(super) struct CALayerHostObject {
     pub(super) bounds: CGRect,
     pub(super) position: CGPoint,
     pub(super) anchor_point: CGPoint,
+    transform_3d: Option<CATransform3D>,
     pub(super) affine_transform: CGAffineTransform,
     pub(super) masks_to_bounds: bool,
     pub(super) hidden: bool,
@@ -143,6 +145,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         },
         position: CGPoint { x: 0.0, y: 0.0 },
         anchor_point: CGPoint { x: 0.5, y: 0.5 },
+        transform_3d: None,
         affine_transform: CGAffineTransformIdentity,
         masks_to_bounds: false,
         hidden: false,
@@ -313,11 +316,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (CATransform3D)transform {
+    let layer = env.objc.borrow::<CALayerHostObject>(this);
+    layer.transform_3d.unwrap_or_else(|| CATransform3D::from_affine(layer.affine_transform))
+}
+- (())setTransform:(CATransform3D)transform {
+    // Preserve all components for guest readback. The compositor uses the
+    // affine projection of the z=0 plane and does not implement perspective.
+    let layer = env.objc.borrow_mut::<CALayerHostObject>(this);
+    layer.transform_3d = Some(transform);
+    layer.affine_transform = transform.affine();
+}
 - (CGAffineTransform)affineTransform {
     env.objc.borrow::<CALayerHostObject>(this).affine_transform
 }
 - (())setAffineTransform:(CGAffineTransform)affine_transform {
     let host_object = env.objc.borrow_mut::<CALayerHostObject>(this);
+    host_object.transform_3d = None;
     let old_affine_transform = std::mem::replace(&mut host_object.affine_transform, affine_transform);
     if is_implicit_animation_enabled(env, this) && old_affine_transform != affine_transform {
         log!("TODO: Implicit animation for affineTransform change from {old_affine_transform:?} to {affine_transform:?}");
