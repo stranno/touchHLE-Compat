@@ -6040,6 +6040,44 @@ int test_NSKeyedArchiver_encodeIntForKey() {
 }
 @end
 
+@interface PickerSource : NSObject {
+@public
+  NSInteger rows;
+  int callbacks;
+}
+@end
+
+@implementation PickerSource
+- (NSInteger)numberOfComponentsInPickerView:(id)view { return 2; }
+- (NSInteger)pickerView:(id)view numberOfRowsInComponent:(NSInteger)column {
+  return column ? rows : 3;
+}
+- (void)pickerView:(id)view didSelectRow:(NSInteger)row inComponent:(NSInteger)column {
+  callbacks++;
+}
+@end
+
+int test_picker_selection() {
+  NSAutoreleasePool *pool = [NSAutoreleasePool new];
+  PickerSource *source = [PickerSource new];
+  source->rows = 195;
+  UIPickerView *picker = [UIPickerView new];
+  [picker setDelegate:source];
+  [picker setDataSource:source];
+  [picker selectRow:194 inComponent:1 animated:0];
+  int result = ([picker numberOfComponents] != 2 ||
+                [picker numberOfRowsInComponent:1] != 195 ||
+                [picker selectedRowInComponent:0] != 0 ||
+                [picker selectedRowInComponent:1] != 194) ? -1 : 0;
+  source->rows = 2;
+  [picker reloadAllComponents];
+  if ([picker selectedRowInComponent:1] != 1 || source->callbacks) result = -2;
+  [picker release];
+  [source release];
+  [pool drain];
+  return result;
+}
+
 int test_replace_released_animation_images() {
   NSAutoreleasePool *pool = [NSAutoreleasePool new];
   UIImageView *view = [UIImageView new];
@@ -7265,6 +7303,7 @@ struct {
     FUNC_DEF(test_system_vibration),
     FUNC_DEF(test_NSData_empty_decoding),
     FUNC_DEF(test_NSKeyedArchiver_encodeIntForKey),
+    FUNC_DEF(test_picker_selection),
     FUNC_DEF(test_replace_released_animation_images),
     FUNC_DEF(test_legacy_pet_archive_and_actions),
     FUNC_DEF(test_keyed_archive_nil_and_literal_null),

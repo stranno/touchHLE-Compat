@@ -616,6 +616,16 @@ typedef enum {
 + (id)imageWithData:(NSData *)data;
 + (instancetype)imageWithCGImage:(CGImageRef)cgImage;
 @end
+@interface UIPickerView : UIView
+- (void)setDataSource:(id)source;
+- (void)setDelegate:(id)delegate;
+- (NSInteger)numberOfComponents;
+- (NSInteger)numberOfRowsInComponent:(NSInteger)component;
+- (NSInteger)selectedRowInComponent:(NSInteger)component;
+- (void)selectRow:(NSInteger)row inComponent:(NSInteger)component animated:(BOOL)animated;
+- (void)reloadAllComponents;
+@end
+
 @interface UIImageView : UIView
 - (NSArray *)animationImages;
 - (void)setAnimationImages:(NSArray *)images;
