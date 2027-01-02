@@ -25,6 +25,15 @@ pub const CLASSES: ClassExports = objc_classes! {
         .alloc_object(this, Box::new(Position { row, section }), &mut env.mem);
     autorelease(env, path)
 }
+- (u32)length { 2 }
+- (u32)indexAtPosition:(u32)position {
+    let path = env.objc.borrow::<Position>(this);
+    match position {
+        0 => path.section as u32,
+        1 => path.row as u32,
+        _ => i32::MAX as u32, // NSNotFound
+    }
+}
 - (NSInteger)row {
     env.objc.borrow::<Position>(this).row
 }

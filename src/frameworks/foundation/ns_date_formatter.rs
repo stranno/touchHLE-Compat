@@ -12,15 +12,60 @@
 use crate::frameworks::core_foundation::time::CFAbsoluteTimeGetGregorianDate;
 use crate::frameworks::foundation::{ns_string, NSTimeInterval};
 use crate::objc::{
-    autorelease, id, msg, nil, objc_classes, todo_objc_setter, ClassExports, HostObject, NSZonePtr,
+    autorelease, id, msg, msg_class, nil, objc_classes, release, retain, todo_objc_setter,
+    ClassExports, HostObject, NSZonePtr,
 };
 
 struct NSDateFormatterHostObject {
+    locale: id,
+    behavior: u32,
     date_format: Option<String>,
     date_style: u32,
     time_style: u32,
 }
 impl HostObject for NSDateFormatterHostObject {}
+
+// Fixed numeric patterns use the same UTC convention as stringFromDate:.
+fn parse_numeric_date(fmt: &str, text: &str) -> Option<i32> {
+    use crate::libc::time::{calendar_date_to_timestamp, timestamp_to_calendar_date, tm};
+    // Whitespace-separated numeric fields, in the order requested by the guest.
+    let mut parts = text.split_whitespace();
+    let mut fields = [None; 6];
+    for key in fmt.split_whitespace() {
+        let i = ["yyyy", "MM", "dd", "HH", "mm", "ss"]
+            .iter()
+            .position(|&k| k == key)?;
+        let value = parts.next()?;
+        if !value.bytes().all(|b| b.is_ascii_digit())
+            || fields[i].replace(value.parse::<u16>().ok()?).is_some()
+        {
+            return None;
+        }
+    }
+    let [Some(year), Some(month), Some(day), hour, minute, second] = fields else {
+        return None;
+    };
+    let (hour, minute, second) = (hour.unwrap_or(0), minute.unwrap_or(0), second.unwrap_or(0));
+    if parts.next().is_some()
+        || !(1970..=2037).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let t = calendar_date_to_timestamp(tm::from(
+        year,
+        month as u8,
+        day as u8,
+        hour as u8,
+        minute as u8,
+        second as u8,
+    ));
+    (timestamp_to_calendar_date(t).tm_mday == day as i32).then_some(t)
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -30,11 +75,43 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(NSDateFormatterHostObject {
+        locale: nil,
+        behavior: 0,
         date_format: None,
         date_style: 0,
         time_style: 0,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
+}
+
+- (())setFormatterBehavior:(u32)behavior {
+    env.objc.borrow_mut::<NSDateFormatterHostObject>(this).behavior = behavior;
+}
+- (u32)formatterBehavior {
+    env.objc.borrow::<NSDateFormatterHostObject>(this).behavior
+}
+- (())setLocale:(id)locale {
+    retain(env, locale);
+    let old = std::mem::replace(&mut env.objc.borrow_mut::<NSDateFormatterHostObject>(this).locale, locale);
+    release(env, old);
+}
+- (id)locale {
+    let locale = env.objc.borrow::<NSDateFormatterHostObject>(this).locale;
+    if locale == nil { msg_class![env; NSLocale currentLocale] } else { locale }
+}
+- (())dealloc {
+    let locale = env.objc.borrow::<NSDateFormatterHostObject>(this).locale;
+    release(env, locale);
+    env.objc.dealloc_object(this, &mut env.mem);
+}
+- (id)dateFromString:(id)string {
+    if string == nil { return nil; }
+    let text = ns_string::to_rust_string(env, string);
+    let host = env.objc.borrow::<NSDateFormatterHostObject>(this);
+    let Some(time) = host.date_format.as_deref().and_then(|fmt| parse_numeric_date(fmt, &text)) else {
+        return nil;
+    };
+    msg_class![env; NSDate dateWithTimeIntervalSince1970:(time as f64)]
 }
 
 - (())setDateFormat:(id)format { // NSString *
@@ -115,3 +192,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+#[test]
+fn numeric_dates_validate_fields() {
+    assert_eq!(
+        parse_numeric_date("MM dd yyyy HH mm ss", "01 01 1970 00 00 09"),
+        Some(9)
+    );
+    assert!(parse_numeric_date("yyyy MM dd", "2000 02 29").is_some());
+    assert_eq!(parse_numeric_date("yyyy MM dd", "2025 02 29"), None);
+    assert_eq!(parse_numeric_date("yyyy MM dd HH", "2025 03 01 24"), None);
+    assert_eq!(parse_numeric_date("yyyy MM dd", "2025 01 01 extra"), None);
+    assert_eq!(parse_numeric_date("yyyy MM dd dd", "2025 01 01 01"), None);
+}

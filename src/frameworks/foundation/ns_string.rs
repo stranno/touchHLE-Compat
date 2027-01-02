@@ -490,8 +490,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding {
     if C_STRING_FRIENDLY_ENCODINGS.contains(&encoding) {
         let string = to_rust_string(env, this);
-        assert!(string.as_bytes().iter().all(|byte| byte.is_ascii())); // TODO
-        string.len().try_into().unwrap()
+            string.len().try_into().unwrap()
     } else {
         unimplemented!("lengthOfBytesUsingEncoding: {}", encoding)
     }
@@ -1627,10 +1626,21 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 @implementation _touchHLE_NSMutableString: NSMutableString
-
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(StringHostObject::Utf8(Cow::Borrowed("")));
     env.objc.alloc_object(this, host_object, &mut env.mem)
+}
+
+- (())encodeWithCoder:(id)coder {
+    let bytes = to_rust_string(env, this).as_bytes().to_vec();
+    let scope = super::ns_keyed_archiver::get_value_to_encode_for_current_key(env, coder);
+    scope.insert("NS.bytes".into(), plist::Value::Data(bytes));
+}
+- (id)initWithCoder:(id)coder {
+    let value = ns_keyed_unarchiver::decode_current_string(env, coder);
+    let this: id = msg![env; this initWithString:value];
+    release(env, value);
+    this
 }
 
 - (id)initWithCapacity:(NSUInteger)_capacity {

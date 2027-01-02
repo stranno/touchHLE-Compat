@@ -173,6 +173,26 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 // NSKeyValueCoding
 // https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/KeyValueCoding/SearchImplementation.html
+// Simple KVC for object-valued properties. Scalar boxing and collection
+// accessors are not supported yet.
+- (id)valueForKey:(id)key {
+    let key = to_rust_string(env, key).to_string();
+    assert!(!key.is_empty() && key.is_ascii() && !key.contains(':'));
+    let cap = format!("{}{}", key.as_bytes()[0].to_ascii_uppercase() as char, &key[1..]);
+    let class = msg![env; this class];
+    for name in [format!("get{cap}"), key.clone(), format!("is{cap}"), format!("_{key}")] {
+        if let Some(sel) = env.objc.lookup_selector(&name) {
+            if env.objc.class_has_method(class, sel) {
+                if let Some(&types) = env.objc.class_get_method_signature(class, sel) {
+                    assert_eq!(env.mem.read(types), b'@', "KVC requires an object getter for {key}");
+                }
+                return msg_send(env, (this, sel));
+            }
+        }
+    }
+    unimplemented!("valueForKey: {key}")
+}
+
 - (())setValue:(id)value
        forKey:(id)key { // NSString*
     let key_string = to_rust_string(env, key); // TODO: avoid copy?

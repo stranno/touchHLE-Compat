@@ -167,14 +167,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithLocaleIdentifier:(id)string { // NSString *
     let str = ns_string::to_rust_string(env, string);
     log_dbg!("[(NSLocale *){:?} initWithLocaleIdentifier:'{}']", this, str);
-    retain(env, string);
-    // Loosely assume 2-char lang code here
-    // TODO: locale identifier parsing
-    assert_eq!(2, str.len());
-    assert!(str.to_lowercase().eq(&str));
-    assert!(!str.contains('_') && !str.contains('-'));
-    assert!(env.objc.borrow::<NSLocaleHostObject>(this).language_code == nil);
-    env.objc.borrow_mut::<NSLocaleHostObject>(this).language_code = string;
+    let mut parts = str.split(['_', '-']);
+    let language = parts.next().unwrap().to_ascii_lowercase();
+    let country = parts.next().map(str::to_ascii_uppercase);
+    let language_code = ns_string::from_rust_string(env, language);
+    let country_code = country.map_or(nil, |country| ns_string::from_rust_string(env, country));
+    *env.objc.borrow_mut::<NSLocaleHostObject>(this) = NSLocaleHostObject { language_code, country_code };
     this
 }
 
@@ -208,7 +206,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         // TODO: Define NSLocaleIdentifier _as_ kCFLocaleIdentifier
         NSLocaleIdentifier | kCFLocaleIdentifier => {
             let &NSLocaleHostObject { country_code, language_code } = env.objc.borrow(this);
-            assert!(country_code != nil); // TODO
+            if country_code == nil { return language_code; }
             assert!(language_code != nil); // TODO
             let locale_id_str = format!(
                 "{}_{}",

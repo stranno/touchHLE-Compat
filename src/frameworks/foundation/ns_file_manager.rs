@@ -20,6 +20,7 @@ type NSSearchPathDirectory = NSUInteger;
 const NSApplicationDirectory: NSSearchPathDirectory = 1;
 const NSLibraryDirectory: NSSearchPathDirectory = 5;
 const NSDocumentDirectory: NSSearchPathDirectory = 9;
+const NSApplicationSupportDirectory: NSSearchPathDirectory = 14;
 const NSCachesDirectory: NSSearchPathDirectory = 13;
 
 type NSSearchPathDomainMask = NSUInteger;
@@ -73,6 +74,7 @@ fn NSSearchPathForDirectoriesInDomains(
         }
         NSDocumentDirectory => env.fs.home_directory().join("Documents"),
         NSLibraryDirectory => env.fs.home_directory().join("Library"),
+        NSApplicationSupportDirectory => env.fs.home_directory().join("Library").join("Application Support"),
         NSCachesDirectory => env.fs.home_directory().join("Library").join("Caches"),
         _ => todo!("NSSearchPathDirectory {}", directory),
     };

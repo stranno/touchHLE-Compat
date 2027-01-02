@@ -462,6 +462,9 @@ pub fn decode_current_string(env: &mut Environment, unarchiver: id) -> id {
         .unwrap()
         .to_vec();
 
+    if bytes.is_empty() {
+        return from_rust_string(env, String::new());
+    }
     let len: GuestUSize = bytes.len().try_into().unwrap();
     let guest_bytes: ConstPtr<u8> = env.mem.alloc(len).cast().cast_const();
     env.mem

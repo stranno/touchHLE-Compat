@@ -400,6 +400,7 @@ fn run_run_loop_inner(
             if super::ns_net_service_browser::enabled(env) {
                 super::ns_net_service_browser::poll(env);
             }
+            limit_sleep_time(&mut sleep_until, uikit::ui_view::ui_image_view::tick(env));
             let next_due = uikit::handle_events(env);
             limit_sleep_time(&mut sleep_until, next_due);
 

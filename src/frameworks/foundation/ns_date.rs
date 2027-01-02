@@ -25,9 +25,52 @@ pub(super) struct NSDateHostObject {
 }
 impl HostObject for NSDateHostObject {}
 
+pub const CONSTANTS: crate::dyld::ConstantExports = &[(
+    "_NSGregorianCalendar",
+    crate::dyld::HostConstant::NSString("gregorian"),
+)];
+
+#[derive(Default)]
+struct Components {
+    year: i32,
+    month: i32,
+    day: i32,
+}
+impl HostObject for Components {}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
+
+@implementation NSCalendar: NSObject
+- (id)initWithCalendarIdentifier:(id)identifier {
+    if identifier == nil || super::ns_string::to_rust_string(env, identifier) != "gregorian" {
+        release(env, this);
+        return nil;
+    }
+    this
+}
+- (id)components:(u32)units fromDate:(id)date {
+    let time: NSTimeInterval = msg![env; date timeIntervalSince1970];
+    let d = crate::libc::time::timestamp_to_calendar_date(time.floor() as i32);
+    let result: id = msg_class![env; NSDateComponents new];
+    *env.objc.borrow_mut::<Components>(result) = Components {
+        year: if units & 4 != 0 { d.tm_year + 1900 } else { i32::MAX },
+        month: if units & 8 != 0 { d.tm_mon + 1 } else { i32::MAX },
+        day: if units & 16 != 0 { d.tm_mday } else { i32::MAX },
+    };
+    autorelease(env, result)
+}
+@end
+
+@implementation NSDateComponents: NSObject
++ (id)allocWithZone:(NSZonePtr)_zone {
+    env.objc.alloc_object(this, Box::<Components>::default(), &mut env.mem)
+}
+- (i32)year { env.objc.borrow::<Components>(this).year }
+- (i32)month { env.objc.borrow::<Components>(this).month }
+- (i32)day { env.objc.borrow::<Components>(this).day }
+@end
 
 @implementation NSDate: NSObject
 
@@ -146,6 +189,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 // NSCoding implementation
+- (())encodeWithCoder:(id)coder {
+    let time = env.objc.borrow::<NSDateHostObject>(this).time_interval;
+    let scope = super::ns_keyed_archiver::get_value_to_encode_for_current_key(env, coder);
+    scope.insert("NS.time".into(), plist::Value::Real(time));
+}
 - (id)initWithCoder:(id)coder {
     release(env, this);
     // Note: Assuming NSKeyedUnarchiver as coder here

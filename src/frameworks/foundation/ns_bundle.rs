@@ -65,6 +65,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 @implementation NSBundle: NSObject
 
+// App classes in a single-bundle guest share the main resource directory.
++ (id)bundleForClass:(Class)_class {
+    msg_class![env; NSBundle mainBundle]
+}
+
 + (id)mainBundle {
     if let Some(bundle) = env.framework_state.foundation.ns_bundle.main_bundle {
         bundle
